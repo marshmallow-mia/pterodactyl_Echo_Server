@@ -3,6 +3,7 @@ package egg
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,6 +75,15 @@ func TestRenderFormats(t *testing.T) {
 // Importing the egg over 2.x's must find it: panels match by UUID or name.
 // Only admins see the account.
 func TestReplacesTheOldEgg(t *testing.T) {
+	// Pelican refuses an egg with a variable that has another one's name, even
+	// one the import removes: none of 2.x's names can come back on a new variable.
+	old := []string{"Discord ID", "Server password", "Backend HTTP key", "Regions", "Guilds", "Tick rate", "Empty server TTL",
+		"nevr-runtime version", "nevr-runtime updater", "nEVR channel", "Publisher lock", "Game files"}
+	for _, v := range Variables() {
+		if slices.Contains(old, v.Name) {
+			t.Errorf("%s is called %q like a variable of 2.x's egg", v.Env, v.Name)
+		}
+	}
 	if len(Names) != 2 || Names[0] != Name || Names[1] != "Echo VR (nevr-runtime)" {
 		t.Errorf("names %v", Names)
 	}

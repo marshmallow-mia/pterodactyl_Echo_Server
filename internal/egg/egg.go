@@ -40,11 +40,11 @@ type Spec struct {
 // Variables lists the egg's variables; names avoid Pelican's reserved ones.
 func Variables() []Variable {
 	return []Variable{
-		{"Discord ID", "Discord user ID of the EchoVRCE account that hosts this server.", "EVR_DISCORD_ID", "", false, false, []string{"nullable", "string", "regex:/^[0-9]{17,20}$/"}},
+		{"EchoVRCE Discord ID", "Discord user ID of the EchoVRCE account that hosts this server.", "EVR_DISCORD_ID", "", false, false, []string{"nullable", "string", "regex:/^[0-9]{17,20}$/"}},
 		{"EchoVRCE password", "Password of that EchoVRCE account, not Discord's. Only admins can see or change it.", "EVR_PASSWORD", "", false, false, []string{"nullable", "string", "max:200"}},
-		{"Regions", "Comma-separated regions this server offers itself for, e.g. euw. Empty uses the backend's default.", "EVR_REGIONS", "", true, true, []string{"nullable", "string", "max:200", "regex:/^[A-Za-z0-9_,-]*$/"}},
-		{"Guilds", "Comma-separated guild IDs to host for. Empty hosts for every guild the account may host.", "EVR_GUILDS", "", false, false, []string{"nullable", "string", "max:2000"}},
-		{"Tick rate", "Frames a second the server runs (10-240).", "EVR_TICK_RATE", "120", true, false, []string{"required", "integer", "between:10,240"}},
+		{"Server regions", "Comma-separated regions this server offers itself for, e.g. euw. Empty uses the backend's default.", "EVR_REGIONS", "", true, true, []string{"nullable", "string", "max:200", "regex:/^[A-Za-z0-9_,-]*$/"}},
+		{"Server guilds", "Comma-separated guild IDs to host for. Empty hosts for every guild the account may host.", "EVR_GUILDS", "", false, false, []string{"nullable", "string", "max:2000"}},
+		{"Server tick rate", "Frames a second the server runs (10-240).", "EVR_TICK_RATE", "120", true, false, []string{"required", "integer", "between:10,240"}},
 		{"Echo-RS version", `"current" follows the version evr-ptero installed on the node (without evr-ptero: the one in the image); or a release like v0.8.4 that is installed there.`, "EVR_VERSION", "current", true, false, []string{"required", "string", "regex:/^(current)?(v[0-9]+\\.[0-9]+\\.[0-9]+[0-9A-Za-z.-]*)?$/"}},
 		{"Out of matchmaking", "1 keeps the server out of public matchmaking: it only takes matches that ask for it.", "EVR_ALLOCATE_ONLY", "0", true, false, []string{"required", "string", "in:0,1"}},
 		{"Console output", `"default" shows what matters to a host, "all" shows every line Echo-RS logs.`, "EVR_LOG", "default", true, true, []string{"required", "string", "in:default,all"}},

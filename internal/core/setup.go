@@ -300,6 +300,10 @@ func (a *App) syncEgg(ctx context.Context, say func(string, string)) error {
 	imported, err := p.ImportEgg(ctx, data, upd)
 	if err != nil {
 		if found {
+			if kept, kerr := a.oldSettings(); kerr != nil || len(kept) > 0 {
+				// Moving 2.x's servers now would empty them: the old egg has none of the new variables.
+				return fmt.Errorf("the panel did not take the new egg, so the servers stay as they are: %w\nImport egg/%s over egg #%d in the panel, then run setup again: the servers' settings are kept", err, eggFile(format), existing.ID)
+			}
 			a.Cfg.Panel.EggID = existing.ID
 			say("Egg", fmt.Sprintf("could not update egg #%d automatically (%v); re-import egg/%s by hand", existing.ID, err, eggFile(format)))
 			return nil

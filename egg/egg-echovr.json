@@ -11,7 +11,7 @@
     "docker_images": {
         "Echo VR": "ghcr.io/marshmallow-mia/echovr-pterodactyl:edge"
     },
-    "exported_at": "2026-12-24T14:38:03Z",
+    "exported_at": "2026-12-24T15:30:47Z",
     "features": null,
     "file_denylist": [],
     "meta": {
@@ -29,7 +29,7 @@
     "startup": "evr-supervisor",
     "variables": [
         {
-            "name": "Discord ID",
+            "name": "EchoVRCE Discord ID",
             "description": "Discord user ID of the EchoVRCE account that hosts this server.",
             "env_variable": "EVR_DISCORD_ID",
             "default_value": "",
@@ -49,7 +49,7 @@
             "field_type": "text"
         },
         {
-            "name": "Regions",
+            "name": "Server regions",
             "description": "Comma-separated regions this server offers itself for, e.g. euw. Empty uses the backend's default.",
             "env_variable": "EVR_REGIONS",
             "default_value": "",
@@ -59,7 +59,7 @@
             "field_type": "text"
         },
         {
-            "name": "Guilds",
+            "name": "Server guilds",
             "description": "Comma-separated guild IDs to host for. Empty hosts for every guild the account may host.",
             "env_variable": "EVR_GUILDS",
             "default_value": "",
@@ -69,7 +69,7 @@
             "field_type": "text"
         },
         {
-            "name": "Tick rate",
+            "name": "Server tick rate",
             "description": "Frames a second the server runs (10-240).",
             "env_variable": "EVR_TICK_RATE",
             "default_value": "120",

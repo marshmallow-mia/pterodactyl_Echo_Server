@@ -64,6 +64,10 @@ func TestOldSettingsSurviveTheNewEgg(t *testing.T) {
 		json.NewDecoder(r.Body).Decode(&got)
 		w.Write([]byte(`{}`))
 	})
+	mux.HandleFunc("GET /api/application/eggs", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"data":[{"attributes":{"id":5,"name":"Echo VR (nevr-runtime)"}}]}`))
+	})
+	mux.HandleFunc("POST /api/application/eggs/import", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) })
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	cfg := pcfg.New()
@@ -80,6 +84,10 @@ func TestOldSettingsSurviveTheNewEgg(t *testing.T) {
 	}
 	if fi, err := os.Stat(filepath.Join(a.Dir, oldSettingsFile)); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("the kept password is readable by others: %v %v", fi, err)
+	}
+	// The panel refuses the egg: setup stops, and the servers stay as they are.
+	if err := a.syncEgg(ctx, func(string, string) {}); err == nil || got != nil {
+		t.Errorf("a refused egg: %v, server changed: %v", err, got)
 	}
 	env = `{"EVR_REGIONS":"","EVR_TICK_RATE":"120"}` // after the import
 	if err := a.keepOldSettings(ctx); err != nil {   // setup run again
