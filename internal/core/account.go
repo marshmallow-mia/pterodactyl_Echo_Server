@@ -52,7 +52,7 @@ func (a *App) applyAccount(ctx context.Context, say func(string)) error {
 			return fmt.Errorf("%s: %w", s.Name(), err)
 		}
 		switch {
-		case s.Power != "running":
+		case !s.Up():
 			say(s.Name() + ": updated")
 		case a.Secrets[pcfg.SecretClientKey] == "":
 			say(s.Name() + ": updated; restart it in the panel")
@@ -71,4 +71,17 @@ func (a *App) applyAccount(ctx context.Context, say func(string)) error {
 // accountFromEnv reads the account in a server's egg variables, 2.x's too.
 func accountFromEnv(env map[string]string) auth.Account {
 	return auth.Account{DiscordID: orStr(env["EVR_DISCORD_ID"], env["NEVR_DISCORD_ID"]), Password: orStr(env["EVR_PASSWORD"], env["NEVR_PASSWORD"])}
+}
+
+// WithoutAccount counts the servers that have no EchoVRCE account to register
+// with, such as 2.x's that signed in by a link.
+func (a *App) WithoutAccount(ctx context.Context) (int, error) {
+	list, err := a.Servers(ctx)
+	n := 0
+	for _, s := range list {
+		if !accountFromEnv(s.Panel.Env()).Complete() {
+			n++
+		}
+	}
+	return n, err
 }

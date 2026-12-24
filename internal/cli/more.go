@@ -531,8 +531,14 @@ func postUpdateCmd(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use: "post-update", Hidden: true, Short: "Run after a self-update by the new binary: move the egg and servers to its image",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, err := core.Setup(cmd.Context(), g.dir, core.SetupOptions{}, g.step)
-			return err
+			a, err := core.Setup(cmd.Context(), g.dir, core.SetupOptions{}, g.step)
+			if err != nil {
+				return err
+			}
+			if n, err := a.WithoutAccount(cmd.Context()); err == nil && n > 0 { // 2.x could sign in by a link
+				g.say("%d server(s) can't register yet: they need your Discord ID and EchoVRCE password now. Enter them with: evr-ptero account set --discord-id <your ID>", n)
+			}
+			return nil
 		},
 	}
 }

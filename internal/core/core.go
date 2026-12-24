@@ -143,7 +143,7 @@ func (s Server) State() string {
 	switch {
 	case s.Panel.Suspended:
 		return "suspended"
-	case s.Power == "offline":
+	case s.Power == "offline" && !s.reporting():
 		return "stopped"
 	case s.Power == "starting" && (s.Status == nil || s.Status.State == status.StateStopped):
 		return "starting"
@@ -160,6 +160,16 @@ func (s Server) State() string {
 	}
 	return string(s.Status.State)
 }
+
+// reporting is whether the server itself says that it runs. The panel's power
+// state can be 20 seconds old, so right after a start it still says offline.
+func (s Server) reporting() bool {
+	return s.Status != nil && s.Status.State != status.StateStopped && time.Since(s.Status.UpdatedAt) < 20*time.Second
+}
+
+// Up reports whether the server's container runs. The panel says "starting" until
+// the server is registered, so one that can't register stays there.
+func (s Server) Up() bool { return s.Power == "running" || s.Power == "starting" || s.reporting() }
 
 // Busy reports whether the server hosts a match (or is shutting down), so a
 // restart now would drop players.
@@ -506,7 +516,7 @@ func (a *App) UpdateServer(ctx context.Context, s Server, change func(*instance.
 	if err := p.UpdateStartup(ctx, s.Panel, a.Cfg.Panel.EggID, orStr(s.Panel.Container.Image, a.Cfg.Image), Startup(s.Panel), a.Env(set, accountFromEnv(s.Panel.Env())), true); err != nil {
 		return err
 	}
-	if restart && a.Secrets[pcfg.SecretClientKey] != "" && s.Power == "running" {
+	if restart && a.Secrets[pcfg.SecretClientKey] != "" && s.Up() {
 		return p.Power(ctx, s.Panel.Identifier, "restart")
 	}
 	return nil

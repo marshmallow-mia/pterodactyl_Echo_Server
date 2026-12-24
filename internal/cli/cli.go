@@ -19,6 +19,7 @@ import (
 
 	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/auth"
 	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/instance"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/status"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/core"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/egg"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/panelinstall"
@@ -246,14 +247,17 @@ func serverCmd(g *globals) *cobra.Command {
 				return err
 			}
 			type row struct {
-				Name, Identifier, State, Version, Registered string
-				Port, Matches, Restarts                      int
+				Name, Identifier, State, Version, Registered, Error string
+				Port, Matches, Restarts                             int
 			}
 			var rows []row
 			for _, s := range list {
 				r := row{Name: s.Name(), Identifier: s.Panel.Identifier, State: s.State(), Port: s.Port}
 				if st := s.Status; st != nil {
 					r.Version, r.Matches, r.Restarts = st.RuntimeVersion, st.SessionsTotal, st.Restarts
+					if r.State == string(status.StateFailed) || r.State == string(status.StateBackoff) {
+						r.Error = st.LastError
+					}
 					if st.PublicIP != "" {
 						r.Registered = fmt.Sprintf("%s:%d", st.PublicIP, st.Port)
 					}
@@ -267,9 +271,9 @@ func serverCmd(g *globals) *cobra.Command {
 				}
 				var t [][]string
 				for _, r := range rows {
-					t = append(t, []string{r.Name, r.Identifier, strconv.Itoa(r.Port), r.State, dash(r.Version), dash(r.Registered), strconv.Itoa(r.Matches), strconv.Itoa(r.Restarts)})
+					t = append(t, []string{r.Name, r.Identifier, strconv.Itoa(r.Port), r.State, dash(r.Version), dash(r.Registered), strconv.Itoa(r.Matches), strconv.Itoa(r.Restarts), r.Error})
 				}
-				g.table("NAME\tID\tPORT\tSTATE\tECHO-RS\tREGISTERED AS\tMATCHES\tRESTARTS", t)
+				g.table("NAME\tID\tPORT\tSTATE\tECHO-RS\tREGISTERED AS\tMATCHES\tRESTARTS\tNOTE", t)
 			})
 		},
 	})
