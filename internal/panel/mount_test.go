@@ -27,3 +27,27 @@ func TestPelicanMountIsAttachedOnce(t *testing.T) {
 		}
 	}
 }
+
+// Pterodactyl 2 does the same, and lists the mounts a server doesn't have too.
+func TestPterodactyl2MountIsAttachedOnce(t *testing.T) {
+	posts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/admin/servers/1/mounts" {
+			t.Errorf("asked %s", r.URL.Path)
+		}
+		if r.Method == http.MethodPost {
+			posts++
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Write([]byte(`{"object":"list","data":[{"object":"mount","attributes":{"id":7,"mounted":true}},{"object":"mount","attributes":{"id":8,"mounted":false}}]}`))
+	}))
+	defer srv.Close()
+	c := &Client{URL: srv.URL, ClientKey: "k", Kind: Pterodactyl2}
+	for mount, want := range map[int]int{7: 0, 8: 1} {
+		posts = 0
+		if err := c.AttachServerMounts(context.Background(), 1, []int{mount}); err != nil || posts != want {
+			t.Errorf("mount %d: %d attach call(s), %v; want %d", mount, posts, err, want)
+		}
+	}
+}

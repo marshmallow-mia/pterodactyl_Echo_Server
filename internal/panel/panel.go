@@ -695,6 +695,9 @@ func (c *Client) AttachServerMounts(ctx context.Context, serverID int, mounts []
 		return nil
 	case Pterodactyl2:
 		for _, m := range mounts {
+			if c.mountAttached(ctx, m, serverID) {
+				continue
+			}
 			b, _ := json.Marshal(map[string]int{"mount_id": m})
 			if err := c.do(ctx, http.MethodPost, fmt.Sprintf("/api/admin/servers/%d/mounts", serverID), c.ClientKey, bytes.NewReader(b), "application/json", nil); err != nil {
 				return err
@@ -705,18 +708,24 @@ func (c *Client) AttachServerMounts(ctx context.Context, serverID int, mounts []
 	return errors.New("Pterodactyl 1.x cannot attach mounts over its API; run evr-ptero on the panel host or attach the mounts in Admin → Servers → Mounts")
 }
 
-// mountAttached reports whether a Pelican server has a mount already.
+// mountAttached reports whether a server has a mount already. Pelican lists a
+// mount's servers, Pterodactyl 2 the mounts a server can have.
 func (c *Client) mountAttached(ctx context.Context, mount, serverID int) bool {
+	path, key, want := fmt.Sprintf("/api/application/mounts/%d/servers", mount), c.AppKey, serverID
+	if c.Kind == Pterodactyl2 {
+		path, key, want = fmt.Sprintf("/api/admin/servers/%d/mounts", serverID), c.ClientKey, mount
+	}
 	var raw json.RawMessage
-	if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/api/application/mounts/%d/servers", mount), c.AppKey, nil, "", &raw); err != nil {
+	if err := c.do(ctx, http.MethodGet, path, key, nil, "", &raw); err != nil {
 		return false
 	}
 	list, _ := items[struct {
-		ID int `json:"id"`
+		ID      int  `json:"id"`
+		Mounted bool `json:"mounted"`
 	}](raw)
-	for _, s := range list {
-		if s.ID == serverID {
-			return true
+	for _, e := range list {
+		if e.ID == want {
+			return c.Kind != Pterodactyl2 || e.Mounted
 		}
 	}
 	return false
