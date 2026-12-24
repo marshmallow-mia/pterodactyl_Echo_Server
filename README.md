@@ -38,9 +38,15 @@ pre-release while there is no stable one; `EVR_VERSION=v3.0.0` picks one) and op
 
 ![The wizard installing a panel](docs/images/ptero-install.svg)
 
-The wizard also asks for your EchoVRCE host account: its Discord ID and its **EchoVRCE password** (the one of your EchoVRCE
-account, not Discord's). All servers register with it. It is kept in `/etc/evr-ptero/secrets.env`, which only root can read,
-and in the servers' variables, which only panel admins can see. Change it with `c` in the dashboard or `evr-ptero account set`.
+**Each server shows a link the first time it starts**, on its console, in the dashboard and in `evr-ptero account status`: open
+it, sign in with your EchoVRCE host account and approve the server. It stays signed in. A link runs out after five minutes and
+a new one follows.
+
+You can use your Discord ID and **EchoVRCE password** (the one of your EchoVRCE account, not Discord's) for all servers instead:
+in the wizard, with `c`, then `p` in the dashboard, or with `evr-ptero account set`. They are kept in
+`/etc/evr-ptero/secrets.env`, which only root can read, and in the servers' variables, which only panel admins can see. Without
+a password the sign-in is in the server's own files (`account.json`), which whoever may open its files in the panel can read:
+use a password if you give servers to others.
 
 `evr-ptero` then installs everything the panel needs for Echo VR:
 
@@ -78,14 +84,14 @@ forward to a different port number points players at the wrong place.
 
 - **The egg** runs the image `ghcr.io/marshmallow-mia/echovr-pterodactyl`. The image is
   [the Docker product's](https://github.com/marshmallow-mia/Echo-VR-Server-on-Docker) image plus the Wings entrypoint.
-  The egg's variables are the server's settings: the EchoVRCE account, regions, guilds, tick rate, Echo-RS version, and whether it stays out of
+  The egg's variables are the server's settings: an EchoVRCE password sign-in, regions, guilds, tick rate, Echo-RS version, and whether it stays out of
   public matchmaking.
 - **A read-only mount** gives every server the Echo-RS versions of the node (`/opt/echovr/echo-rs`), so an update is
   downloaded once. `evr-ptero` also adds the path to Wings' `allowed_mounts`. A server without the mount runs the version
   in its image.
 - **`evr-supervisor`** runs inside each server:
   - It starts Echo-RS on the server's port with its settings, and starts it again if it ends.
-  - It checks the account and says on the console when it is missing or EchoVRCE refuses it.
+  - It signs the server in: it shows a link to approve, or uses the password and says on the console when EchoVRCE refuses it.
   - It switches to a new version once nobody plays on the server.
   - A stop in the panel ends Echo-RS cleanly.
   - It writes `status.json`, `match.json` and `match-history.json`, which the dashboard and the panel plugin read.
@@ -104,7 +110,7 @@ version, and how many matches and restarts it has had.
 | `i` | reinstall a server (runs the egg's install step again) |
 | `U` | updates of evr-ptero, Echo-RS, the panel and Wings: install, pick a version, settings |
 | `M` | move servers from an old Echo egg: replace them or keep the panel servers, old logs, deleting the old files (only when the dashboard reports some) |
-| `c` | the EchoVRCE account: whether EchoVRCE takes it, `p` sets it |
+| `c` | the EchoVRCE sign-ins and the links to approve; `p` uses a password for all servers |
 | `m` | more: updates, Echo-RS versions, Discord alerts and the background service, moving servers from an old Echo egg, the panel connection, the panel admin login (show it, set or generate a new password), re-running the setup, the egg files, uninstalling the panel |
 
 ![The m menu](docs/images/ptero-more.svg)
@@ -128,7 +134,9 @@ evr-ptero server logs NAME               follow the console
 evr-ptero server reinstall|rm NAME
 evr-ptero server match NAME              the current or last match
 evr-ptero panel plugin install|remove|status   the panel's match plugin (Pelican)
-evr-ptero account status|set --discord-id ID   the EchoVRCE account; set asks for the password (or reads it from stdin)
+evr-ptero account status             which servers are signed in, and the links to approve
+evr-ptero account set --discord-id ID    use a password for all servers (asks for it, or reads it from stdin)
+evr-ptero account forget             remove the password; servers use links again
 evr-ptero runtime ls|use TAG|rollback|remove TAG|unmark TAG
 evr-ptero runtime use TAG               keep the servers on a version (also: rollback)
 evr-ptero runtime channel stable|beta|pinned TAG   the Echo-RS channel the servers follow
@@ -210,10 +218,10 @@ A small background service on the node (dashboard: `m` → Discord alerts and th
 1. Import the egg from the [release](https://github.com/marshmallow-mia/pterodactyl_Echo_Server/releases) matching your
    panel: `egg-echovr.json` for Pterodactyl (Admin → Nests → Import Egg) or `egg-echovr.yaml` for Pelican
    (Eggs → Import).
-2. Create a server with one allocation in the game port range and fill in the egg variables, above all the Discord ID and
-   EchoVRCE password. Echo-RS is in the image, so
+2. Create a server with one allocation in the game port range and fill in the egg variables. Echo-RS is in the image, so
    there is nothing to download or mount.
-3. Start it. Its console says `signed in as …` and then `[evr] READY`.
+3. Start it and open the link on its console to approve it with your EchoVRCE host account (or give it the Discord ID and
+   EchoVRCE password first). It then says `signed in as …` and `[evr] READY`. The console command `sign-out` asks again.
 
 ## Coming from 2.x (nEVR)
 
@@ -222,9 +230,9 @@ the egg and the servers. If you update with the installer instead, run `sudo evr
 changes over at its next restart.
 
 - **Kept:** the servers, their ports, regions and guilds. The tick rate too, up to 240.
-- **Sign-in:** servers register with your Discord ID and EchoVRCE password. If 2.x already used them, there is nothing to do.
-  **If your servers signed in with a link, enter them once:** `c` in the dashboard, or `sudo evr-ptero account set --discord-id
-  <your ID>`. EchoVRCE's new servers no longer have the link sign-in.
+- **Sign-in:** if 2.x used your Discord ID and EchoVRCE password, there is nothing to do. Servers that signed in with a link
+  try the sign-in they have; if EchoVRCE no longer takes it, they show a new link to approve (`c` in the dashboard, or
+  `sudo evr-ptero account status`).
 - **Versions:** channels, pins and versions were nEVR's, so every server starts on Echo-RS's `stable` channel.
 - **Gone for now:** the live map, player stats and play-by-play on the panel's Match page.
 - **Left alone:** the game files (`/srv/echovr/game`), nEVR (`/srv/echovr/nevr`), and the `.wine` and `echovr` folders in the
@@ -254,7 +262,7 @@ they are or delete them. The form then asks whether to delete the old checkout (
 old game folder and the old egg with its mounts. Nothing is deleted unless you pick it and confirm. The cron jobs of
 the v1 guide (`move_logs.sh`, the log cleanup) are removed together with the folder they point into.
 
-The moved servers register with your EchoVRCE account, like new ones.
+The moved servers sign in like new ones: each shows a link to approve, unless a password is stored.
 
 ```sh
 sudo evr-ptero init                                # connect to the panel
@@ -270,8 +278,9 @@ Without `--remove`, `migrate run` asks for each part; `--yes` alone deletes noth
 - A server that stays at "starting" in the dashboard shows the reason in its console. Common ones:
   - `registration_failed`: EchoVRCE did not take the server in time. Check the 1:1 port forward and the regions and guilds.
   - `invalid_config`: a setting of the server is wrong; the message names it.
-  - `sign_in`: the account is missing, or EchoVRCE does not accept its Discord ID and password. Set it with `c` in the
-    dashboard or `evr-ptero account set`.
+  - `sign_in`: EchoVRCE can't be asked for a link right now, or does not accept the Discord ID and password. Set them with
+    `c` in the dashboard or `evr-ptero account set`.
+- A server **to approve** waits for you to open its link (`c` in the dashboard, or its console).
 - Under Proxmox LXC, Docker needs `nesting=1,keyctl=1`.
 - Can't log in to the panel? `m` → Panel admin login and password (or `sudo evr-ptero panel login --show-password`)
   shows the admin login; set a new password there or with `evr-ptero panel password`. "Forgot password" in the panel

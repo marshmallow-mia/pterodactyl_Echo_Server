@@ -22,6 +22,7 @@ func TestStateOfServer(t *testing.T) {
 		{"stopped", "offline", st(status.StateStopped, time.Second), "stopped", false},
 		{"never started", "offline", nil, "stopped", false},
 		{"no account: never registered", "starting", st(status.StateFailed, time.Second), "failed", true},
+		{"waits for its approval", "starting", st(status.StateAwaitingApproval, time.Second), "awaiting_approval", true},
 		{"registered", "running", st(status.StateRegistered, time.Second), "registered", true},
 	} {
 		s := Server{Power: c.power, Status: c.st}

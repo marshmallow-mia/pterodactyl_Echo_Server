@@ -13,7 +13,7 @@ import (
 var ErrNotSetUp = errors.New("the panel is not set up for Echo VR servers yet")
 
 // SignInNote explains how servers sign in.
-const SignInNote = "the servers register with your EchoVRCE host account: its Discord ID and its EchoVRCE password (not Discord's)"
+const SignInNote = "each server shows a link the first time it starts; open it, sign in with your EchoVRCE host account and approve the server. It stays signed in. With the account's Discord ID and EchoVRCE password instead, all servers register without a link"
 
 // CheckAccount asks EchoVRCE whether it takes acc and returns its name.
 func CheckAccount(ctx context.Context, acc auth.Account) (string, error) {
@@ -73,15 +73,63 @@ func accountFromEnv(env map[string]string) auth.Account {
 	return auth.Account{DiscordID: orStr(env["EVR_DISCORD_ID"], env["NEVR_DISCORD_ID"]), Password: orStr(env["EVR_PASSWORD"], env["NEVR_PASSWORD"])}
 }
 
-// WithoutAccount counts the servers that have no EchoVRCE account to register
-// with, such as 2.x's that signed in by a link.
-func (a *App) WithoutAccount(ctx context.Context) (int, error) {
-	list, err := a.Servers(ctx)
-	n := 0
-	for _, s := range list {
-		if !accountFromEnv(s.Panel.Env()).Complete() {
-			n++
+// ForgetAccount removes the stored account, so that each server signs in with a
+// link of its own.
+func (a *App) ForgetAccount(ctx context.Context, say func(string)) error {
+	a.Secrets.SetAccount(auth.Account{})
+	if err := a.Secrets.Save(a.Dir); err != nil {
+		return err
+	}
+	return a.applyAccount(ctx, say)
+}
+
+// SignIn is a server's sign-in as the host sees it.
+type SignIn struct {
+	Server   string `json:"server"`
+	SignedIn bool   `json:"signed_in"`
+	Password bool   `json:"password,omitempty"` // with a Discord ID and password in its variables
+	Username string `json:"username,omitempty"`
+	URL      string `json:"approve_url,omitempty"` // while it waits for its approval
+}
+
+// Text says how the sign-in stands.
+func (s SignIn) Text() string {
+	switch {
+	case s.URL != "":
+		return "approve at " + s.URL
+	case s.SignedIn && s.Username != "":
+		return "signed in as " + s.Username
+	case s.SignedIn:
+		return "signed in"
+	case s.Password:
+		return "signs in with a password"
+	}
+	return "not signed in; start it to get its link"
+}
+
+// signIn reads a server's sign-in from its variables, status and volume.
+func (a *App) signIn(s Server) SignIn {
+	in := SignIn{Server: s.Name(), Password: accountFromEnv(s.Panel.Env()).Password != ""}
+	if s.Status != nil {
+		in.Username = s.Status.Account
+		if s.Up() {
+			in.URL = s.Status.SignInURL
 		}
 	}
-	return n, err
+	if in.Password {
+		in.SignedIn = in.Username != ""
+	} else if l, err := auth.ReadLinked(a.volume(s)); err == nil && l.RefreshToken != "" {
+		in.SignedIn = true
+	}
+	return in
+}
+
+// SignIns lists the servers' sign-ins.
+func (a *App) SignIns(ctx context.Context) ([]SignIn, error) {
+	list, err := a.Servers(ctx)
+	var out []SignIn
+	for _, s := range list {
+		out = append(out, a.signIn(s))
+	}
+	return out, err
 }

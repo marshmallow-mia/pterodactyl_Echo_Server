@@ -119,6 +119,7 @@ type Model struct {
 }
 
 type accountInfo struct {
+	servers             []core.SignIn // without a stored password
 	discordID, username string
 	err                 error
 }
@@ -424,6 +425,9 @@ func (m *Model) refresh() {
 			matches = strconv.Itoa(st.SessionsTotal)
 			if st.LastError != "" && (s.State() == "failed" || s.State() == "backoff") {
 				note = st.LastError
+			}
+			if s.State() == string(status.StateAwaitingApproval) {
+				note = "approve: " + st.SignInURL
 			}
 			if note == "" && st.State == status.StateInSession {
 				if mt, ok := m.App.Match(s); ok && mt.Active {
@@ -760,15 +764,18 @@ func (m *Model) matchDetail() string {
 	return ""
 }
 
-// accountDetail says that evr-ptero has no account for the servers.
+// accountDetail shows the links of servers that wait for their approval.
 func (m *Model) accountDetail() string {
-	if m.App == nil || len(m.servers) == 0 || m.App.Secrets.Account().Complete() {
-		return ""
-	}
-	for _, s := range m.servers { // accounts entered in the panel
-		if env := s.Panel.Env(); env["EVR_PASSWORD"] != "" {
-			return ""
+	var b strings.Builder
+	for _, s := range m.servers {
+		if s.State() != string(status.StateAwaitingApproval) {
+			continue
 		}
+		until := ""
+		if !s.Status.SignInExpires.IsZero() {
+			until = " by " + s.Status.SignInExpires.Local().Format("15:04")
+		}
+		b.WriteString("\n" + ui.Warning.Render(fmt.Sprintf("%s waits for its sign-in: approve it with the host account%s at ", s.Name(), until)) + s.Status.SignInURL)
 	}
-	return "\n" + ui.Warning.Render(m.wrap("The servers have no EchoVRCE account yet: press c to enter your Discord ID and EchoVRCE password.", 0))
+	return b.String()
 }

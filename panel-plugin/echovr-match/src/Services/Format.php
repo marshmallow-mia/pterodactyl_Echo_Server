@@ -72,6 +72,7 @@ class Format
             'registered' => ['Waiting for a match', 'info'],
             'starting' => ['Starting', 'warning'],
             'stopping' => ['Ending match', 'warning'],
+            'awaiting_approval' => ['Waiting for its approval', 'warning'],
             'backoff' => ['Restarting after an error', 'danger'],
             'failed' => ['Failed', 'danger'],
             'stopped' => ['Stopped', 'gray'],

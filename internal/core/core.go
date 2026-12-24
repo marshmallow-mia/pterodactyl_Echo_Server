@@ -247,7 +247,7 @@ func (a *App) Find(ctx context.Context, ref string) (Server, error) {
 // the server has already, such as one an admin entered in the panel; without
 // one it gets evr-ptero's.
 func (a *App) Env(set instance.Settings, own auth.Account) map[string]string {
-	if !own.Complete() {
+	if own.Password == "" {
 		own = a.Secrets.Account()
 	}
 	env := map[string]string{

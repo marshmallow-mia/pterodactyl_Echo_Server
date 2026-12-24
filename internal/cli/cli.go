@@ -247,8 +247,8 @@ func serverCmd(g *globals) *cobra.Command {
 				return err
 			}
 			type row struct {
-				Name, Identifier, State, Version, Registered, Error string
-				Port, Matches, Restarts                             int
+				Name, Identifier, State, Version, Registered, Error, Approve string
+				Port, Matches, Restarts                                      int
 			}
 			var rows []row
 			for _, s := range list {
@@ -257,6 +257,9 @@ func serverCmd(g *globals) *cobra.Command {
 					r.Version, r.Matches, r.Restarts = st.RuntimeVersion, st.SessionsTotal, st.Restarts
 					if r.State == string(status.StateFailed) || r.State == string(status.StateBackoff) {
 						r.Error = st.LastError
+					}
+					if s.Up() {
+						r.Approve = st.SignInURL
 					}
 					if st.PublicIP != "" {
 						r.Registered = fmt.Sprintf("%s:%d", st.PublicIP, st.Port)
@@ -271,6 +274,9 @@ func serverCmd(g *globals) *cobra.Command {
 				}
 				var t [][]string
 				for _, r := range rows {
+					if r.Approve != "" {
+						r.Error = "approve: " + r.Approve
+					}
 					t = append(t, []string{r.Name, r.Identifier, strconv.Itoa(r.Port), r.State, dash(r.Version), dash(r.Registered), strconv.Itoa(r.Matches), strconv.Itoa(r.Restarts), r.Error})
 				}
 				g.table("NAME\tID\tPORT\tSTATE\tECHO-RS\tREGISTERED AS\tMATCHES\tRESTARTS\tNOTE", t)
@@ -451,15 +457,29 @@ func addAccountFlags(cmd *cobra.Command) func() (auth.Account, error) {
 }
 
 func accountCmd(g *globals) *cobra.Command {
-	cmd := &cobra.Command{Use: "account", Short: "The EchoVRCE host account the servers register with"}
+	cmd := &cobra.Command{Use: "account", Short: "How the servers sign in to EchoVRCE",
+		Long: "Each server signs in on its own: it shows a link the first time it starts and stays\nsigned in once you approved it with your EchoVRCE host account. With a stored Discord\nID and EchoVRCE password (account set) all servers use that account instead."}
 	cmd.AddCommand(&cobra.Command{
-		Use: "status", Aliases: []string{"ls"}, Short: "Show the account and whether EchoVRCE takes it",
+		Use: "status", Aliases: []string{"ls"}, Short: "Show which servers are signed in, and the links to approve",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			a, err := g.app()
 			if err != nil {
 				return err
 			}
 			acc := a.Secrets.Account()
+			if acc.Password == "" {
+				list, err := a.SignIns(cmd.Context())
+				if err != nil {
+					return err
+				}
+				return g.print(list, func(w io.Writer) {
+					var rows [][]string
+					for _, s := range list {
+						rows = append(rows, []string{s.Server, s.Text()})
+					}
+					g.table("SERVER\tSIGN-IN", rows)
+				})
+			}
 			res := struct {
 				DiscordID string `json:"discord_id,omitempty"`
 				Username  string `json:"username,omitempty"`
@@ -483,7 +503,7 @@ func accountCmd(g *globals) *cobra.Command {
 	})
 	var id string
 	set := &cobra.Command{
-		Use: "set", Short: "Set the Discord ID and EchoVRCE password", Args: cobra.NoArgs,
+		Use: "set", Short: "Sign all servers in with a Discord ID and EchoVRCE password", Args: cobra.NoArgs,
 		Long:    "Checks the account with EchoVRCE, stores it (readable by root only) and puts it\ninto every Echo VR server's variables. Servers that host no match restart. The\npassword is asked for, or read from stdin when something is piped in.",
 		Example: `  echo "$PASSWORD" | evr-ptero account set --discord-id 1234`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -507,6 +527,19 @@ func accountCmd(g *globals) *cobra.Command {
 	}
 	set.Flags().StringVar(&id, "discord-id", "", "Discord ID of the host account (default: the stored one)")
 	cmd.AddCommand(set)
+	cmd.AddCommand(&cobra.Command{
+		Use: "forget", Short: "Remove the stored account, so each server signs in with a link", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			a, err := g.app()
+			if err != nil {
+				return err
+			}
+			if !g.confirm("Remove the stored EchoVRCE account? Each server then asks for a link to be approved.") {
+				return errors.New("cancelled (use --yes)")
+			}
+			return a.ForgetAccount(cmd.Context(), func(s string) { g.say("%s", s) })
+		},
+	})
 	return cmd
 }
 

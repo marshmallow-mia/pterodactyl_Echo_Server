@@ -40,8 +40,8 @@ type Spec struct {
 // Variables lists the egg's variables; names avoid Pelican's reserved ones.
 func Variables() []Variable {
 	return []Variable{
-		{"EchoVRCE Discord ID", "Discord user ID of the EchoVRCE account that hosts this server.", "EVR_DISCORD_ID", "", false, false, []string{"nullable", "string", "regex:/^[0-9]{17,20}$/"}},
-		{"EchoVRCE password", "Password of that EchoVRCE account, not Discord's. Only admins can see or change it.", "EVR_PASSWORD", "", false, false, []string{"nullable", "string", "max:200"}},
+		{"EchoVRCE Discord ID", "Only to sign in with a password: Discord user ID of the EchoVRCE account that hosts this server. Empty: the console shows a link to approve.", "EVR_DISCORD_ID", "", false, false, []string{"nullable", "string", "regex:/^[0-9]{17,20}$/"}},
+		{"EchoVRCE password", "Password of that EchoVRCE account, not Discord's. Only admins can see or change it. Empty: the console shows a link to approve.", "EVR_PASSWORD", "", false, false, []string{"nullable", "string", "max:200"}},
 		{"Server regions", "Comma-separated regions this server offers itself for, e.g. euw. Empty uses the backend's default.", "EVR_REGIONS", "", true, true, []string{"nullable", "string", "max:200", "regex:/^[A-Za-z0-9_,-]*$/"}},
 		{"Server guilds", "Comma-separated guild IDs to host for. Empty hosts for every guild the account may host.", "EVR_GUILDS", "", false, false, []string{"nullable", "string", "max:2000"}},
 		{"Server tick rate", "Frames a second the server runs (10-240).", "EVR_TICK_RATE", "120", true, false, []string{"required", "integer", "between:10,240"}},
@@ -59,7 +59,7 @@ echo "Echo-RS is in the server image. Nothing to install."
 const startup = "evr-supervisor"
 
 const description = "Echo VR dedicated server with Echo-RS (github.com/echo-vrce/Echo-RS). No game files are needed. " +
-	"It registers with the Discord ID and EchoVRCE password of your host account. " +
+	"Its console shows a link at the first start: approve it with your EchoVRCE host account. " +
 	"The game port must be forwarded 1:1 (same external and internal UDP port). Managed with evr-ptero " +
 	"(github.com/marshmallow-mia/pterodactyl_Echo_Server)."
 

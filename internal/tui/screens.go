@@ -55,6 +55,10 @@ func (m *Model) loadAccount() tea.Cmd {
 		ctx, cancel := context.WithTimeout(m.Ctx, 20*time.Second)
 		defer cancel()
 		info := &accountInfo{}
+		if app.Secrets.Account().Password == "" {
+			info.servers, info.err = app.SignIns(ctx)
+			return accountMsg(info)
+		}
 		info.discordID = app.Secrets.Account().DiscordID
 		info.username, info.err = core.CheckAccount(ctx, app.Secrets.Account())
 		return accountMsg(info)
@@ -98,11 +102,22 @@ func (m *Model) renderAccount() string {
 		b.WriteString(m.spin.View() + " asking EchoVRCE …\n")
 	case a.err != nil:
 		b.WriteString(ui.Error.Render(m.wrap(a.err.Error(), 0)) + "\n")
+	case a.discordID == "":
+		if len(a.servers) == 0 {
+			b.WriteString("No servers yet.\n")
+		}
+		for _, s := range a.servers {
+			style := ui.Warning
+			if s.SignedIn {
+				style = ui.Success
+			}
+			b.WriteString(ui.Bold.Render(s.Server) + "  " + style.Render(s.Text()) + "\n")
+		}
 	default:
 		b.WriteString(ui.Success.Render("signed in as "+a.username) + ui.Subtle.Render("  Discord ID "+a.discordID) + "\n")
 	}
 	b.WriteString("\n" + ui.Subtle.Render(m.wrap("How it works: "+core.SignInNote+".", 0)) + "\n")
-	return b.String() + m.footer(ui.K("p", "set the account"), ui.K("r", "check again"), ui.K("esc", "back"))
+	return b.String() + m.footer(ui.K("p", "use a password"), ui.K("r", "check again"), ui.K("esc", "back"))
 }
 
 // The "more" menu.

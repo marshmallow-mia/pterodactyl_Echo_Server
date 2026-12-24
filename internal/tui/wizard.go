@@ -74,11 +74,12 @@ func startWizard(m *Model) tea.Cmd {
 	})
 }
 
-// accountGroup asks for the host account. With later it may stay empty.
+// accountGroup asks for the host account. With later it may stay
+// empty: each server then shows a link to approve.
 func accountGroup(acc *auth.Account, later bool) *huh.Group {
 	idHint, pwHint := "Discord: Developer Mode on, then Copy User ID.", "The password of your EchoVRCE account, not Discord's."
 	if later {
-		idHint += " Empty: later."
+		idHint += " Leave both empty to approve each server by a link."
 	}
 	return huh.NewGroup(
 		huh.NewInput().Title("Discord ID").Description(idHint).Value(&acc.DiscordID).Validate(func(s string) error {

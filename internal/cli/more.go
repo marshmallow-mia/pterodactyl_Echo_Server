@@ -535,8 +535,8 @@ func postUpdateCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if n, err := a.WithoutAccount(cmd.Context()); err == nil && n > 0 { // 2.x could sign in by a link
-				g.say("%d server(s) can't register yet: they need your Discord ID and EchoVRCE password now. Enter them with: evr-ptero account set --discord-id <your ID>", n)
+			if !a.Secrets.Account().Complete() {
+				g.say("A server that has to be approved again shows a link after its next restart. See them all with: evr-ptero account status")
 			}
 			return nil
 		},

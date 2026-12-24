@@ -57,7 +57,7 @@ func addInstallFlags(cmd *cobra.Command, f *installFlags) {
 // nextSteps says how the servers sign in and points at servers of an old egg.
 func nextSteps(cmd *cobra.Command, g *globals, app *core.App) error {
 	if !app.Secrets.Account().Complete() {
-		g.say("\nNo EchoVRCE account yet: %s. Set it with: evr-ptero account set", core.SignInNote)
+		g.say("\nSign-in: %s. See the links with: evr-ptero account status", core.SignInNote)
 	}
 	// Old servers are the next step: moving them, not creating new ones.
 	if list, err := app.LegacyServers(cmd.Context()); err == nil && len(list) > 0 {
