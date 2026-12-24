@@ -12,9 +12,9 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/game"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/nevr"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/updates"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/echors"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/legacy"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/updates"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/agent"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/core"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/pcfg"
@@ -26,7 +26,7 @@ func stayOn(cmd *cobra.Command, g *globals, a *core.App, tag string) error {
 	if err := a.StayOn(cmd.Context(), tag); err != nil {
 		return err
 	}
-	g.say("nevr-runtime %s is now current; servers switch after their current match", tag)
+	g.say("Echo-RS %s is now current; servers switch once nobody plays on them", tag)
 	if err := applyRuntime(cmd, g, a); err != nil {
 		return err
 	}
@@ -34,19 +34,16 @@ func stayOn(cmd *cobra.Command, g *globals, a *core.App, tag string) error {
 	return nil
 }
 
-// applyRuntime shows the runtime policy and gives the servers its
-// environment (idle ones restart now, the rest after their match).
+// applyRuntime shows the runtime policy and restarts the idle servers that run
+// another version.
 func applyRuntime(cmd *cobra.Command, g *globals, a *core.App) error {
 	_, chs, _ := a.Channels(cmd.Context())
-	g.say("nevr-runtime: %s", a.RuntimePolicyText(chs))
-	if note := a.SelfUpdateNote(chs); note != "" {
-		g.say("note: %s", note)
-	}
-	return a.ApplyRuntimePolicy(cmd.Context(), true, func(s string) { g.say("%s", s) })
+	g.say("Echo-RS: %s", a.RuntimePolicyText(chs))
+	return a.ApplyRuntime(cmd.Context(), func(s string) { g.say("%s", s) })
 }
 
 func runtimeCmd(g *globals) *cobra.Command {
-	cmd := &cobra.Command{Use: "runtime", Short: "nevr-runtime versions in the node's shared files"}
+	cmd := &cobra.Command{Use: "runtime", Short: "Echo-RS versions on the node"}
 	cmd.AddCommand(&cobra.Command{
 		Use: "ls", Short: "List installed versions",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -73,16 +70,13 @@ func runtimeCmd(g *globals) *cobra.Command {
 				}
 				g.table("VERSION\tSTATE\tNOTE", rows)
 				_, chs, _ := a.Channels(cmd.Context())
-				fmt.Fprintf(w, "\nRuntime: %s; updates: %s\n", a.RuntimePolicyText(chs), a.Cfg.Updates.Runtime)
-				if note := a.SelfUpdateNote(chs); note != "" {
-					fmt.Fprintf(w, "Note: %s\n", note)
-				}
+				fmt.Fprintf(w, "\nEcho-RS: %s; updates: %s\n", a.RuntimePolicyText(chs), a.Cfg.Updates.Runtime)
 				if len(chs) > 0 {
 					var l []string
-					for _, n := range nevr.ChannelNames(chs) {
+					for _, n := range echors.ChannelNames(chs) {
 						l = append(l, n+" "+chs[n])
 					}
-					fmt.Fprintf(w, "nEVR's channels: %s\n", strings.Join(l, ", "))
+					fmt.Fprintf(w, "Channels: %s\n", strings.Join(l, ", "))
 				}
 			})
 		},
@@ -107,49 +101,30 @@ func runtimeCmd(g *globals) *cobra.Command {
 			return a.Store().Remove(args[0])
 		},
 	})
-	// applyPolicy saves a runtime policy and gives the servers its
-	// environment (idle ones restart now, the rest after their match).
-	applyPolicy := func(cmd *cobra.Command, updater, channel, pinned string) error {
-		a, err := g.app()
-		if err != nil {
-			return err
-		}
-		if err := a.SetRuntimePolicy(cmd.Context(), updater, channel, pinned); err != nil {
-			return err
-		}
-		if err := applyRuntime(cmd, g, a); err != nil {
-			return err
-		}
-		if channel != "" && channel != "pinned" {
-			g.say("`evr-ptero update apply runtime` moves the servers to the channel's release now (else the next update check does, by updates.runtime)")
-		}
-		return nil
-	}
 	cmd.AddCommand(&cobra.Command{
-		Use: "channel NAME|pinned TAG", Short: "Choose the nEVR channel the runtime follows (stable, beta, ...) or pin a version",
+		Use: "channel NAME|pinned TAG", Short: "Choose the Echo-RS channel to follow (stable or beta) or pin a version",
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pinned := ""
+			a, err := g.app()
+			if err != nil {
+				return err
+			}
 			if args[0] == "pinned" {
 				if len(args) != 2 {
-					return errors.New("pinned needs the version: evr-ptero runtime channel pinned v6.17.0")
-				}
-				a, err := g.app()
-				if err != nil {
-					return err
+					return errors.New("pinned needs the version: evr-ptero runtime channel pinned v0.8.4")
 				}
 				return stayOn(cmd, g, a, args[1]) // now, as `runtime use` does
 			} else if len(args) == 2 {
 				return errors.New("only pinned takes a version")
 			}
-			return applyPolicy(cmd, "", args[0], pinned)
-		},
-	})
-	cmd.AddCommand(&cobra.Command{
-		Use: "updater nevr|evr-ptero", Short: "Choose who keeps the runtime current: nEVR itself (6.18.0 on) or evr-ptero",
-		Args: cobra.ExactArgs(1), ValidArgs: []string{pcfg.UpdaterNevr, pcfg.UpdaterHost},
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return applyPolicy(cmd, args[0], "", "")
+			if err := a.SetRuntimePolicy(args[0], ""); err != nil {
+				return err
+			}
+			if err := applyRuntime(cmd, g, a); err != nil {
+				return err
+			}
+			g.say("`evr-ptero update apply runtime` moves the servers to the channel's release now (else the next update check does, by updates.runtime)")
+			return nil
 		},
 	})
 	cmd.AddCommand(&cobra.Command{
@@ -162,12 +137,12 @@ func runtimeCmd(g *globals) *cobra.Command {
 			if err := a.Store().Unmark(args[0]); err != nil {
 				return err
 			}
-			g.say("nevr-runtime %s may be used again (`evr-ptero runtime use %s`)", args[0], args[0])
+			g.say("Echo-RS %s may be used again (`evr-ptero runtime use %s`)", args[0], args[0])
 			return nil
 		},
 	})
 	cmd.AddCommand(&cobra.Command{
-		Use: "rollback", Short: "Go back to the previous runtime and stay on it",
+		Use: "rollback", Short: "Go back to the previous version and stay on it",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			a, err := g.app()
 			if err != nil {
@@ -185,7 +160,7 @@ func runtimeCmd(g *globals) *cobra.Command {
 }
 
 func migrateCmd(g *globals) *cobra.Command {
-	cmd := &cobra.Command{Use: "migrate", Short: "Move servers from an old Echo egg to the nevr-runtime egg"}
+	cmd := &cobra.Command{Use: "migrate", Short: "Move servers from an old Echo egg to the Echo-RS egg"}
 	var mode, logs string
 	var remove []string
 	detect := &cobra.Command{
@@ -199,7 +174,6 @@ func migrateCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			acc, found := a.FindLegacyAccount(list)
 			return g.print(list, func(w io.Writer) {
 				if len(list) == 0 {
 					fmt.Fprintln(w, "No servers on other Echo eggs found.")
@@ -210,7 +184,7 @@ func migrateCmd(g *globals) *cobra.Command {
 				}
 				files := a.FindLegacyFiles()
 				if files.GameDir != "" {
-					fmt.Fprintf(w, "Old game folder: %s (logs %s)\n", files.GameDir, game.Size(files.LogsSize))
+					fmt.Fprintf(w, "Old game folder: %s (logs %s)\n", files.GameDir, legacy.Size(files.LogsSize))
 				}
 				if files.ScriptsDir != "" {
 					fmt.Fprintf(w, "Old scripts: %s\n", files.ScriptsDir)
@@ -218,19 +192,12 @@ func migrateCmd(g *globals) *cobra.Command {
 				for _, l := range core.CronLines([]string{files.ScriptsDir, files.GameDir}) {
 					fmt.Fprintf(w, "Old cron job: %s\n", l)
 				}
-				switch {
-				case !a.SignsInByCode():
-				case found:
-					fmt.Fprintf(w, "Account in %s: Discord ID %s (migrate run uses it)\n", acc.Dir, acc.DiscordID)
-				default:
-					fmt.Fprintln(w, "No account found in the old game files: the moved servers sign in by their console code (nevr-runtime v6.9.0+).")
-				}
 			})
 		},
 	}
 	cmd.AddCommand(detect)
 	run := &cobra.Command{
-		Use: "run [SERVER...]", Short: "Replace servers on an old Echo egg with nevr-runtime servers on the same ports",
+		Use: "run [SERVER...]", Short: "Replace servers on an old Echo egg with Echo-RS servers on the same ports",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := g.app()
 			if err != nil {
@@ -277,7 +244,7 @@ func migrateCmd(g *globals) *cobra.Command {
 			}
 			if files.GameDir != "" {
 				g.say("Old logs: %s (%s) are moved to %s unless --logs says otherwise",
-					filepath.Join(files.GameDir, "logs"), game.Size(files.LogsSize), filepath.Join(a.Cfg.DataDir, game.V1LogsDir))
+					filepath.Join(files.GameDir, "logs"), legacy.Size(files.LogsSize), filepath.Join(a.Cfg.DataDir, legacy.V1LogsDir))
 			}
 			// Deleting is never implied by --yes: without --remove, ask for each part.
 			if !cmd.Flags().Changed("remove") && interactive {
@@ -293,29 +260,19 @@ func migrateCmd(g *globals) *cobra.Command {
 			if !g.confirm(fmt.Sprintf("Move these %d server(s) now?", len(sel))) {
 				return errors.New("cancelled (use --yes)")
 			}
-			// No password stored: take the old servers' account, or let each
-			// moved server sign in by its console code.
-			if a.SignsInByCode() {
-				if acc, found := a.FindLegacyAccount(list); found {
-					if err := a.UseLegacyAccount(cmd.Context(), acc, func(s string) { g.say("%s", s) }); err != nil {
-						return err
-					}
-				} else {
-					g.say("No password stored: %s.", core.SignInCodeNote)
-				}
-			}
+			g.say("Sign-in: %s.", core.SignInNote)
 			return a.MigrateServers(cmd.Context(), sel, files, opts, func(s string) { g.say("%s", s) })
 		},
 	}
 	run.Flags().StringVar(&mode, "mode", "", "recreate: delete each old server and create a new one on its port; keep: keep the panel server and replace its egg, image and mounts (asked when omitted)")
-	run.Flags().StringVar(&logs, "logs", core.LogsMove, "old logs: move (to <data dir>/"+game.V1LogsDir+"), keep or delete")
+	run.Flags().StringVar(&logs, "logs", core.LogsMove, "old logs: move (to <data dir>/"+legacy.V1LogsDir+"), keep or delete")
 	run.Flags().StringSliceVar(&remove, "remove", nil, "also delete, after the move: scripts, game, panel (old egg and mounts); asked for each when omitted")
 	cmd.AddCommand(run)
 	return cmd
 }
 
 func agentCmd(g *globals) *cobra.Command {
-	cmd := &cobra.Command{Use: "agent", Short: "Background service: metrics, Discord alerts, runtime updates"}
+	cmd := &cobra.Command{Use: "agent", Short: "Background service: metrics, Discord alerts, updates"}
 	cmd.AddCommand(&cobra.Command{
 		Use: "run", Short: "Run in the foreground (systemd runs this)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -379,7 +336,7 @@ func agentCmd(g *globals) *cobra.Command {
 
 // component finds an updatable part by name.
 func component(comps []updates.Component, name string) (updates.Component, error) {
-	alias := map[string]string{"evr-ptero": "self", "nevr-runtime": "runtime", "nevr": "runtime"}
+	alias := map[string]string{"evr-ptero": "self", "echo-rs": "runtime", "Echo-RS": "runtime"}
 	if a, ok := alias[name]; ok {
 		name = a
 	}
@@ -432,9 +389,8 @@ func updateCmd(g *globals) *cobra.Command {
 	}
 	cmd := &cobra.Command{
 		Use:   "update",
-		Short: "Updates of evr-ptero itself, the game files, nevr-runtime, the panel and Wings",
-		Long: `Without a subcommand: check every part. Parts: self (evr-ptero), game (the
-node's shared game files; repairs them from the mirror), runtime (nevr-runtime,
+		Short: "Updates of evr-ptero itself, Echo-RS, the panel and Wings",
+		Long: `Without a subcommand: check every part. Parts: self (evr-ptero), runtime (Echo-RS,
 tried on one idle server first), panel and wings (when they run on this host;
 the panel is backed up first and restored if the update fails).
 "update settings" chooses per part: off, notify (check and alert) or auto
@@ -459,9 +415,6 @@ the panel is backed up first and restored if the update fails).
 				return err
 			}
 			return g.print(vs, func(w io.Writer) {
-				if len(vs) == 0 {
-					fmt.Fprintln(w, c.Title()+" has no versions to choose from; apply repairs it from the mirror.")
-				}
 				for _, v := range vs {
 					fmt.Fprintln(w, v)
 				}
@@ -509,7 +462,7 @@ the panel is backed up first and restored if the update fails).
 	apply.Flags().StringVar(&version, "version", "", "version to install (default: the newest; see update ls)")
 	apply.Flags().BoolVar(&dry, "dry-run", false, "panel and wings: print the commands instead of running them")
 	cmd.AddCommand(apply)
-	var self, game, rt, pnl, wings, window, channel, rtChannel, rtUpdater string
+	var self, rt, pnl, wings, window, channel, rtChannel string
 	var hours int
 	settings := &cobra.Command{
 		Use: "settings", Short: "Show or change how each part is updated",
@@ -524,7 +477,7 @@ the panel is backed up first and restored if the update fails).
 				flag string
 				dst  *string
 				val  string
-			}{{"self", &u.Self, self}, {"game", &u.Game, game}, {"runtime", &u.Runtime, rt}, {"panel", &u.Panel, pnl}, {"wings", &u.Wings, wings},
+			}{{"self", &u.Self, self}, {"runtime", &u.Runtime, rt}, {"panel", &u.Panel, pnl}, {"wings", &u.Wings, wings},
 				{"window", &u.Window, window}, {"panel-channel", &u.PanelChannel, channel}} {
 				if fl.Changed(f.flag) {
 					*f.dst = f.val
@@ -533,33 +486,26 @@ the panel is backed up first and restored if the update fails).
 			if fl.Changed("check-hours") {
 				u.CheckHours = hours
 			}
-			policy := fl.Changed("runtime-channel") || fl.Changed("runtime-updater")
-			if policy {
-				pinned := ""
-				if ch, tag, ok := strings.Cut(rtChannel, ":"); ok && ch == "pinned" {
-					rtChannel, pinned = ch, tag
-				}
-				if err := a.SetRuntimePolicy(cmd.Context(), rtUpdater, rtChannel, pinned); err != nil {
-					return err
-				}
-				if pinned != "" { // installed and switched now, as `runtime use` does
-					if err := a.StayOn(cmd.Context(), pinned); err != nil {
-						return err
-					}
-				}
-			} else if fl.NFlag() > 0 {
+			if fl.NFlag() > 0 {
 				if err := a.Save(); err != nil {
 					return err
 				}
 			}
-			if policy {
-				if err := a.ApplyRuntimePolicy(cmd.Context(), true, func(s string) { g.say("%s", s) }); err != nil {
+			if fl.Changed("runtime-channel") {
+				if ch, tag, ok := strings.Cut(rtChannel, ":"); ok && ch == "pinned" {
+					if err := a.StayOn(cmd.Context(), tag); err != nil { // now, as `runtime use` does
+						return err
+					}
+				} else if err := a.SetRuntimePolicy(rtChannel, ""); err != nil {
+					return err
+				}
+				if err := a.ApplyRuntime(cmd.Context(), func(s string) { g.say("%s", s) }); err != nil {
 					return err
 				}
 			}
 			return g.print(u, func(w io.Writer) {
-				fmt.Fprintf(w, "self:          %s\ngame:          %s\nruntime:       %s (%s)\npanel:         %s\nwings:         %s\npanel channel: %s\nwindow:        %s\ncheck every:   %s\n",
-					u.Self, u.Game, u.Runtime, a.RuntimePolicyText(nil), u.Panel, u.Wings, dash(u.PanelChannel), dash(u.Window), a.Cfg.Updates.Settings().Interval())
+				fmt.Fprintf(w, "self:          %s\nEcho-RS:       %s (%s)\npanel:         %s\nwings:         %s\npanel channel: %s\nwindow:        %s\ncheck every:   %s\n",
+					u.Self, u.Runtime, a.RuntimePolicyText(nil), u.Panel, u.Wings, dash(u.PanelChannel), dash(u.Window), a.Cfg.Updates.Settings().Interval())
 				if !agent.ServiceInstalled() {
 					fmt.Fprintln(w, "\nThe agent is not installed: nothing is checked or installed in the background (evr-ptero agent install).")
 				}
@@ -570,12 +516,11 @@ the panel is backed up first and restored if the update fails).
 	for _, f := range []struct {
 		dst        *string
 		name, what string
-	}{{&self, "self", "evr-ptero itself"}, {&game, "game", "the shared game files"}, {&rt, "runtime", "nevr-runtime"}, {&pnl, "panel", "the panel"}, {&wings, "wings", "Wings"}} {
+	}{{&self, "self", "evr-ptero itself"}, {&rt, "runtime", "Echo-RS"}, {&pnl, "panel", "the panel"}, {&wings, "wings", "Wings"}} {
 		sf.StringVar(f.dst, f.name, "", f.what+": off, notify or auto")
 	}
 	sf.StringVar(&window, "window", "", `automatic installs only in this local time window, e.g. 04:00-06:00 ("" = any time)`)
-	sf.StringVar(&rtChannel, "runtime-channel", "", `nEVR channel nevr-runtime follows (stable, beta, ...) or pinned:TAG`)
-	sf.StringVar(&rtUpdater, "runtime-updater", "", `who keeps nevr-runtime current: nevr (itself, 6.18.0 on) or evr-ptero`)
+	sf.StringVar(&rtChannel, "runtime-channel", "", `Echo-RS channel to follow: stable, beta or pinned:TAG`)
 	sf.StringVar(&channel, "panel-channel", "", `panel releases to follow: stable or beta (Pterodactyl; "" = the installed one)`)
 	sf.IntVar(&hours, "check-hours", 0, "hours between checks")
 	cmd.AddCommand(settings)

@@ -162,8 +162,8 @@ func (l *Local) AdminUserID(ctx context.Context) (int, error) {
 }
 
 // ImportEgg imports the egg into the named nest (created if missing), or
-// updates the egg of the same name in that nest. Returns the egg ID.
-func (l *Local) ImportEgg(ctx context.Context, nestName, eggName string, data []byte) (int, error) {
+// updates the egg with the first of eggNames found in that nest. Returns the egg ID.
+func (l *Local) ImportEgg(ctx context.Context, nestName string, eggNames []string, data []byte) (int, error) {
 	if l.Kind != Pterodactyl1 {
 		return 0, errors.New("use the API to import eggs on this panel")
 	}
@@ -181,13 +181,17 @@ func (l *Local) ImportEgg(ctx context.Context, nestName, eggName string, data []
 		return 0, err
 	}
 	ns := l.ns()
+	names := make([]string, len(eggNames))
+	for i, n := range eggNames {
+		names[i] = phpString(n)
+	}
 	code := fmt.Sprintf(`$nest = %[1]s\Models\Nest::query()->where('name', %[2]s)->first();
 if (!$nest) { $nest = app(%[1]s\Services\Nests\NestCreationService::class)->handle(['name'=>%[2]s, 'description'=>'Echo VR dedicated servers (evr-ptero)']); }
 $file = new \Illuminate\Http\UploadedFile(%[3]s, 'egg.json', 'application/json', null, true);
-$egg = %[1]s\Models\Egg::query()->where('nest_id', $nest->id)->where('name', %[4]s)->first();
+$egg = null; foreach ([%[4]s] as $n) { $egg ??= %[1]s\Models\Egg::query()->where('nest_id', $nest->id)->where('name', $n)->first(); }
 if ($egg) { $egg = app(%[1]s\Services\Eggs\Sharing\EggUpdateImporterService::class)->handle($egg, $file); }
 else { $egg = app(%[1]s\Services\Eggs\Sharing\EggImporterService::class)->handle($file, $nest->id); }
-$out = $egg->id;`, ns, phpString(nestName), phpString(f.Name()), phpString(eggName))
+$out = $egg->id;`, ns, phpString(nestName), phpString(f.Name()), strings.Join(names, ", "))
 	raw, err := l.php(ctx, code)
 	if err != nil {
 		return 0, err

@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/auth"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/core"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/panel"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/panelinstall"
@@ -48,7 +48,7 @@ func startWizard(m *Model) tea.Cmd {
 	if !hasLocal {
 		mode = "install"
 	}
-	intro := "Run Echo VR dedicated servers with nevr-runtime on Pterodactyl or Pelican.\n\n" +
+	intro := "Run Echo VR dedicated servers with Echo-RS on Pterodactyl or Pelican.\n\n" +
 		"Nothing here is required: you can also import the egg yourself and manage everything in the panel."
 	if hasLocal {
 		intro += fmt.Sprintf("\n\nFound %s in %s on this host.", local.Kind, local.Dir)
@@ -74,76 +74,35 @@ func startWizard(m *Model) tea.Cmd {
 	})
 }
 
-type account struct{ signIn, discordID, password, httpKey string }
-
-// fields returns the Discord ID and password to store (none for the console
-// code or the device link).
-func (a *account) fields() (discordID, password string) {
-	if a.signIn == "password" {
-		return a.discordID, a.password
+// accountGroup asks for the host account. With later it may stay empty.
+func accountGroup(acc *auth.Account, later bool) *huh.Group {
+	idHint, pwHint := "Discord: Developer Mode on, then Copy User ID.", "The password of your EchoVRCE account, not Discord's."
+	if later {
+		idHint += " Empty: later."
 	}
-	return "", ""
-}
-
-// accountGroups ask how the servers sign in. Each server's console code is
-// the default (nevr-runtime 6.9.0+, no password stored), the password the
-// second choice; the old host-wide device link is offered only with
-// --device-link, and the Discord ID and password only for the password sign-in.
-func accountGroups(a *account) []*huh.Group {
-	a.signIn = "code"
-	opts := []huh.Option[string]{
-		huh.NewOption("Sign-in code on each server's console (6.9.0+, no password stored)", "code"),
-		huh.NewOption("Discord ID and server password", "password"),
-	}
-	if core.DeviceLinkEnabled() {
-		opts = append(opts, huh.NewOption("Device link for the whole host (old, nevr-runtime 5.x only)", "device"))
-	}
-	return []*huh.Group{
-		huh.NewGroup(
-			huh.NewSelect[string]().Title("How should the servers sign in?").Options(opts...).Value(&a.signIn),
-			// Broken by hand to fit an 80-column terminal: huh sizes a note before
-			// wrapping it and cuts the rest.
-			huh.NewNote().Description("Without a password, each server prints a sign-in code on its console\n"+
-				"the first time it starts (nevr-runtime 6.9.0+). Approve it at\n"+
-				"echovrce.com/device with the host account; the server keeps the\n"+
-				"sign-in. The dashboard shows the link meanwhile."),
-		).Title("EchoVRCE account"),
-		huh.NewGroup(
-			huh.NewNote().Description(passwordNote),
-			huh.NewInput().Title("Discord user ID").Description("Discord → Settings → Advanced → Developer mode, then copy your ID.").Value(&a.discordID).Validate(digits),
-			huh.NewInput().Title("Server password").Description("The password you set for hosting with the EchoVRCE bot.").EchoMode(huh.EchoModePassword).Value(&a.password).Validate(required("the password")),
-		).Title("EchoVRCE account").WithHideFunc(func() bool { return a.signIn != "password" }),
-	}
-}
-
-// linkIfNoPassword runs the device link when it was picked (only offered
-// with core.DeviceLinkEnabled). If it fails, the busy screen offers to try
-// again.
-func linkIfNoPassword(ctx context.Context, app *core.App, a *account, say func(string)) error {
-	if a.signIn != "device" || !core.DeviceLinkEnabled() {
-		return nil
-	}
-	say("")
-	say("Linking this host at echovrce.com/device")
-	say(core.ResetPasswordNote)
-	_, err := app.UseDeviceLink(ctx, func(url, code string, expires time.Time) {
-		say("Open " + url)
-		say("and approve the code " + code + " (valid until " + expires.Local().Format(time.TimeOnly) + ")")
-		say("waiting …")
-	}, say)
-	if err != nil {
-		return linkFailed{fmt.Errorf("device link: %w", err)}
-	}
-	return nil
+	return huh.NewGroup(
+		huh.NewInput().Title("Discord ID").Description(idHint).Value(&acc.DiscordID).Validate(func(s string) error {
+			if s == "" && later {
+				return nil
+			}
+			return auth.ValidDiscordID(s)
+		}),
+		huh.NewInput().Title("EchoVRCE password").Description(pwHint).EchoMode(huh.EchoModePassword).Value(&acc.Password).Validate(func(s string) error {
+			if (s == "") != (acc.DiscordID == "") {
+				return errors.New("enter both the Discord ID and the password")
+			}
+			return nil
+		}),
+	).Title("EchoVRCE account")
 }
 
 func installForm(m *Model) tea.Cmd {
+	var acc auth.Account
 	o := panelinstall.Options{TLS: "letsencrypt"}
 	product := "pterodactyl-stable"
 	httpPort, httpsPorts, wingsPort, ports := "80", "443", "8080", "10"
 	var alias, adminPassword, adminAgain string
-	acct := &account{}
-	f := huh.NewForm(append([]*huh.Group{
+	f := huh.NewForm(
 		huh.NewGroup(
 			huh.NewSelect[string]().Title("Panel").Options(
 				huh.NewOption("Pterodactyl 1.15 (stable)", "pterodactyl-stable"),
@@ -197,7 +156,8 @@ func installForm(m *Model) tea.Cmd {
 			huh.NewInput().Title("Game ports to allocate from 6792").Value(&ports).Validate(intRange(1, 200)),
 			huh.NewInput().Title("Public IP (optional)").Description("Shown as allocation alias.").Value(&alias),
 		),
-	}, accountGroups(acct)...)...)
+		accountGroup(&acc, true),
+	)
 	return m.ShowForm(f, func() tea.Cmd {
 		o.Product, o.Channel = "pterodactyl", "stable"
 		switch product {
@@ -223,28 +183,26 @@ func installForm(m *Model) tea.Cmd {
 				say(fmt.Sprintf("Panel ready at %s, login %s with your password", res.URL, res.AdminEmail))
 			}
 			say("(m → Panel admin login shows or changes it later)")
-			so := core.SetupOptions{URL: res.URL, APIURL: res.APIURL, AppKey: res.AppKey, ClientKey: res.ClientKey, NodeID: res.NodeID, Alias: alias, Ports: n}
-			so.Account.DiscordID, so.Account.Password = acct.fields()
-			so.Account.HTTPKey = acct.httpKey
+			so := core.SetupOptions{URL: res.URL, APIURL: res.APIURL, AppKey: res.AppKey, ClientKey: res.ClientKey, NodeID: res.NodeID, Alias: alias, Ports: n, Account: acc}
 			app, err := core.Setup(ctx, m.Dir, so, func(step, detail string) { say(step + ": " + detail) })
 			if err != nil {
 				return err
 			}
 			m.App = app
-			return linkIfNoPassword(ctx, app, acct, say)
+			return nil
 		}, func() tea.Cmd { return m.LoadServers() })
 	})
 }
 
 func connectForm(m *Model, local bool) tea.Cmd {
+	var acc auth.Account
 	var url, appKey, clientKey, bindIP, alias string
 	ports := "10"
-	acct := &account{}
 	desc := "Admin → Application API (Pterodactyl) or Admin → API Keys (Pelican)."
 	if local {
 		desc = "The panel runs here: leave the keys empty and they are created for you."
 	}
-	f := huh.NewForm(append([]*huh.Group{
+	f := huh.NewForm(
 		huh.NewGroup(
 			huh.NewInput().Title("Panel URL").Description("Empty uses the panel on this host.").Value(&url),
 			huh.NewInput().Title("Application API key").Description(desc).EchoMode(huh.EchoModePassword).Value(&appKey),
@@ -253,19 +211,18 @@ func connectForm(m *Model, local bool) tea.Cmd {
 			huh.NewInput().Title("Public IP (optional)").Value(&alias),
 			huh.NewInput().Title("Game ports to allocate from 6792").Value(&ports).Validate(intRange(1, 200)),
 		).Title("Use an existing panel"),
-	}, accountGroups(acct)...)...)
+		accountGroup(&acc, true),
+	)
 	return m.ShowForm(f, func() tea.Cmd {
 		n, _ := strconv.Atoi(ports)
 		return m.Run("Preparing the panel", func(ctx context.Context, say func(string)) error {
-			so := core.SetupOptions{URL: url, AppKey: appKey, ClientKey: clientKey, BindIP: bindIP, Alias: alias, Ports: n}
-			so.Account.DiscordID, so.Account.Password = acct.fields()
-			so.Account.HTTPKey = acct.httpKey
+			so := core.SetupOptions{URL: url, AppKey: appKey, ClientKey: clientKey, BindIP: bindIP, Alias: alias, Ports: n, Account: acc}
 			app, err := core.Setup(ctx, m.Dir, so, func(step, detail string) { say(step + ": " + detail) })
 			if err != nil {
 				return err
 			}
 			m.App = app
-			return linkIfNoPassword(ctx, app, acct, say)
+			return nil
 		}, func() tea.Cmd { return m.LoadServers() })
 	})
 }

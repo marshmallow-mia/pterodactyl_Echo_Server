@@ -16,14 +16,13 @@ import (
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/instance"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/match"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/nevr"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/nevr/auth"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/status"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/supervisor"
-	ui "github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/tui"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/updates"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/echors"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/instance"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/match"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/status"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/supervisor"
+	ui "github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/tui"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/updates"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/core"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/panelinstall"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/pcfg"
@@ -84,8 +83,6 @@ type Model struct {
 	busyDone  bool
 	busyErr   error
 	afterBusy func() tea.Cmd
-	// busyRetry is offered with l when the task failed (the device link).
-	busyRetry func() tea.Cmd
 	// busyCancel stops the task on esc when busyCanCancel is set.
 	busyCancel    context.CancelFunc
 	busyCanCancel bool
@@ -94,9 +91,9 @@ type Model struct {
 	account *accountInfo
 
 	rtTable  table.Model
-	runtimes []nevr.Installed
-	releases []nevr.Release // GitHub's, for the version picker
-	// channels and chVersions are nEVR's channels as the runtime screen last read them.
+	runtimes []echors.Installed
+	releases []echors.Release // GitHub's, for the version picker
+	// channels and chVersions are Echo-RS's channels as the runtime screen last read them.
 	channels   []string
 	chVersions map[string]string
 
@@ -122,9 +119,8 @@ type Model struct {
 }
 
 type accountInfo struct {
-	session auth.Session
-	servers []auth.Server
-	err     error
+	discordID, username string
+	err                 error
 }
 
 // New builds the model; without a config it starts the setup wizard.
@@ -218,7 +214,7 @@ func waitChan(ch <-chan tea.Msg) tea.Cmd {
 // Run executes a long task on the busy screen.
 func (m *Model) Run(title string, task func(ctx context.Context, say func(string)) error, after func() tea.Cmd) tea.Cmd {
 	m.screen, m.busyTitle, m.busyLines, m.busyDone, m.busyErr, m.afterBusy = scrBusy, title, nil, false, nil, after
-	m.busyRetry, m.busyCanCancel = nil, false
+	m.busyCanCancel = false
 	ctx, cancel := context.WithCancel(m.Ctx)
 	m.busyCancel = cancel
 	ch := make(chan tea.Msg, 128)
@@ -291,10 +287,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case busyDoneMsg:
 		m.busyDone, m.busyErr = true, msg.err
-		var lf linkFailed
-		if errors.As(msg.err, &lf) && m.App != nil {
-			m.busyRetry = m.linkDevice
-		}
 		return m, nil
 	case runtimesMsg:
 		m.runtimes, m.releases = msg.list, msg.releases
@@ -380,9 +372,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.busyCancel()
 			return m, nil
 		}
-		if ok && m.busyDone && m.busyErr != nil && m.busyRetry != nil && k.String() == "l" {
-			return m, m.busyRetry()
-		}
 		if ok && m.busyDone && (k.String() == "enter" || k.String() == "esc" || k.String() == "q") {
 			m.screen = scrDashboard
 			if m.afterBusy != nil && m.busyErr == nil {
@@ -435,9 +424,6 @@ func (m *Model) refresh() {
 			matches = strconv.Itoa(st.SessionsTotal)
 			if st.LastError != "" && (s.State() == "failed" || s.State() == "backoff") {
 				note = st.LastError
-			}
-			if s.State() == string(status.StateAwaitingApproval) {
-				note = "approve: " + st.SignInURL
 			}
 			if note == "" && st.State == status.StateInSession {
 				if mt, ok := m.App.Match(s); ok && mt.Active {
@@ -494,27 +480,7 @@ func (m *Model) updateDashboard(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, run()
 		}
 		m.ask(fmt.Sprintf("%s %s? Players in a match are disconnected.", strings.ToUpper(sig[:1])+sig[1:], sel.Name()), run)
-	case "t":
-		if has {
-			on := !app.SessionAPI(sel)
-			word := map[bool]string{true: "on", false: "off"}[on]
-			return m, m.quick(sel.Name()+": match stats "+word+" (an idle game restarts now, one in a match after it)", func(ctx context.Context) error {
-				return app.SetSessionAPI(ctx, sel, on)
-			})
-		}
-	case "T":
-		if has {
-			on := !app.Telemetry(sel)
-			word := map[bool]string{true: "on", false: "off"}[on]
-			return m, m.quick(sel.Name()+": telemetry "+word+" (an idle game restarts now, one in a match after it)", func(ctx context.Context) error {
-				return app.SetTelemetry(ctx, sel, on)
-			})
-		}
 	case "a":
-		if !app.HasAccount() {
-			m.flash, m.flashBad = signInFirst(), true
-			return m, m.openAccount()
-		}
 		return m, m.addForm()
 	case "i":
 		if has {
@@ -621,13 +587,13 @@ func (m *Model) addForm() tea.Cmd {
 func (m *Model) editForm(s core.Server) tea.Cmd {
 	set := core.SettingsFromEnv(s.Panel.Env())
 	regions, guilds, tick, runtime := strings.Join(set.Regions, ","), strings.Join(set.Guilds, ","), strconv.Itoa(set.TickRate), set.Runtime
-	ttl, restart := strconv.Itoa(set.EmptyTTL), true
+	allocate, restart := set.AllocateOnly, true
 	f := huh.NewForm(huh.NewGroup(
 		huh.NewInput().Title("Regions").Value(&regions),
 		huh.NewInput().Title("Guilds").Description("Guild IDs to host for; empty = all the account may host.").Value(&guilds),
-		huh.NewInput().Title("Tick rate (Hz)").Value(&tick).Validate(intRange(10, 1000)),
-		huh.NewInput().Title("Empty server TTL (seconds)").Description("0 keeps the runtime's default.").Value(&ttl).Validate(intRange(0, 86400)),
-		huh.NewInput().Title("nevr-runtime").Description(`"current" follows the node; or a tag like v6.6.0.`).Value(&runtime),
+		huh.NewInput().Title("Tick rate").Description("Frames a second, 10 to 240.").Value(&tick).Validate(intRange(10, instance.MaxTickRate)),
+		huh.NewInput().Title("Echo-RS version").Description(`"current" follows the node; or a release like v0.8.4.`).Value(&runtime),
+		huh.NewConfirm().Title("Keep it out of public matchmaking?").Value(&allocate),
 		huh.NewConfirm().Title("Restart now if it is running?").Description("Otherwise the change applies at its next restart.").Value(&restart),
 	).Title("Edit " + s.Name()))
 	app := m.App
@@ -636,7 +602,7 @@ func (m *Model) editForm(s core.Server) tea.Cmd {
 			err := app.UpdateServer(ctx, s, func(cur *instance.Settings) {
 				cur.Regions, cur.Guilds = split(regions), split(guilds)
 				cur.TickRate, _ = strconv.Atoi(tick)
-				cur.EmptyTTL, _ = strconv.Atoi(ttl)
+				cur.AllocateOnly = allocate
 				cur.Runtime = runtime
 			}, restart)
 			if err == nil && restart {
@@ -661,7 +627,7 @@ func (m *Model) header() string {
 		return t + "  " + ui.Subtle.Render("Echo VR servers on Pterodactyl / Pelican")
 	}
 	p := m.App.Cfg.Panel
-	return t + "  " + ui.Subtle.Render(fmt.Sprintf("%s (%s) · node #%d · runtime %s", p.URL, p.Kind, p.NodeID, orDash(m.App.Store().Current())))
+	return t + "  " + ui.Subtle.Render(fmt.Sprintf("%s (%s) · node #%d · Echo-RS %s", p.URL, p.Kind, p.NodeID, orDash(m.App.Store().Current())))
 }
 
 // wrap breaks s to the terminal width minus indent.
@@ -724,8 +690,6 @@ func (m *Model) render() string {
 			b.WriteString("\n" + ui.Error.Render(m.wrap(m.busyErr.Error(), 0)) + "\n")
 		}
 		switch {
-		case m.busyDone && m.busyErr != nil && m.busyRetry != nil:
-			b.WriteString("\n" + ui.HelpBar(ui.K("l", "link again"), ui.K("enter", "continue")))
 		case m.busyDone:
 			b.WriteString("\n" + ui.HelpBar(ui.K("enter", "continue")))
 		case m.busyCanCancel:
@@ -757,10 +721,10 @@ func (m *Model) render() string {
 	case !m.serversLoaded && m.loadErr == nil:
 		body = ui.Subtle.Render("Loading servers …")
 	case len(m.legacy) > 0:
-		body = ui.Subtle.Render(fmt.Sprintf("No nevr-runtime servers yet; %d server(s) are still on an old Echo egg. Press ", len(m.legacy))) +
+		body = ui.Subtle.Render(fmt.Sprintf("No Echo-RS servers yet; %d server(s) are still on an old Echo egg. Press ", len(m.legacy))) +
 			ui.KeyStyle.Render("M") + ui.Subtle.Render(" to move them.")
 	case !m.legacyChecked:
-		body = ui.Subtle.Render("No nevr-runtime servers yet. Looking for servers on an old Echo egg …")
+		body = ui.Subtle.Render("No Echo-RS servers yet. Looking for servers on an old Echo egg …")
 	default:
 		body = ui.Subtle.Render("No Echo VR servers in the panel yet. Press ") + ui.KeyStyle.Render("a") + ui.Subtle.Render(" to create some.")
 	}
@@ -768,72 +732,43 @@ func (m *Model) render() string {
 		body += "\n" + ui.Error.Render(m.loadErr.Error())
 	}
 	body += m.matchDetail()
-	body += m.approvalDetail()
+	body += m.accountDetail()
 	body += m.updatesNotice()
 	if n := len(m.legacy); n > 0 && len(m.servers) > 0 {
 		body += "\n" + ui.Warning.Render(fmt.Sprintf("%d server(s) still on an old Echo egg: press ", n)) + ui.KeyStyle.Render("M") + ui.Warning.Render(" to move them")
 	}
-	if !m.App.HasAccount() {
-		body += "\n" + ui.Warning.Render("The servers have no EchoVRCE sign-in yet: press ") + ui.KeyStyle.Render("c") + ui.Warning.Render(" to sign in.")
-	}
 	return m.header() + "\n\n" + body + "\n" + m.footer(
-		ui.K("enter", "console"), ui.K("s", "start"), ui.K("x", "stop"), ui.K("r", "restart"), ui.K("K", "kill"), ui.K("t", "stats API"), ui.K("T", "telemetry"),
+		ui.K("enter", "console"), ui.K("s", "start"), ui.K("x", "stop"), ui.K("r", "restart"), ui.K("K", "kill"),
 		ui.K("a", "add"), ui.K("e", "edit"), ui.K("i", "reinstall"), ui.K("d", "delete"), ui.K("c", "account"), ui.K("U", "updates"), ui.K("m", "more"), ui.K("q", "quit"))
 }
 
-// matchDetail describes the selected server's match and its stats switch.
+// matchDetail describes the selected server's match.
 func (m *Model) matchDetail() string {
 	s, ok := m.selected()
 	if !ok || m.App == nil {
 		return ""
 	}
-	api := "on"
-	if !m.App.SessionAPI(s) {
-		api = "off"
+	mt, ok := m.App.Match(s)
+	switch {
+	case !ok:
+		return ""
+	case mt.Active:
+		return "\n" + ui.Subtle.Render(ui.Truncate(s.Name()+" match: "+match.Line(mt), m.width-2))
+	case !mt.EndedAt.IsZero():
+		return "\n" + ui.Subtle.Render(ui.Truncate(s.Name()+" last match "+mt.EndedAt.Local().Format("15:04")+": "+match.Line(mt), m.width-2))
 	}
-	if st := s.Status; st != nil && s.Power == "running" && st.SessionAPI != "" && st.SessionAPI != api {
-		api += " (game: " + st.SessionAPI + " until its next start)"
-	}
-	line := "stats API " + api
-	tele := "off"
-	if m.App.Telemetry(s) {
-		tele = "on"
-	}
-	if st := s.Status; st != nil && s.Power == "running" && st.Telemetry != "" && st.Telemetry != tele {
-		tele += " (game: " + st.Telemetry + " until its next start)"
-	}
-	line += " · telemetry " + tele
-	if mt, ok := m.App.Match(s); ok {
-		if mt.Active {
-			line = "match: " + match.Line(mt) + " · " + line
-		} else if !mt.EndedAt.IsZero() {
-			line = "last match " + mt.EndedAt.Local().Format("15:04") + ": " + match.Line(mt) + " · " + line
-		}
-	}
-	return "\n" + ui.Subtle.Render(ui.Truncate(s.Name()+" "+line, m.width-2))
+	return ""
 }
 
-// approvalDetail names the servers that wait for their sign-in code.
-func (m *Model) approvalDetail() string {
-	var b strings.Builder
-	for _, s := range m.servers {
-		if s.Status == nil || s.State() != string(status.StateAwaitingApproval) {
-			continue
-		}
-		until := ""
-		if !s.Status.SignInExpires.IsZero() {
-			until = " by " + s.Status.SignInExpires.Local().Format("15:04")
-		}
-		// Never cut: the link is what the host opens.
-		b.WriteString("\n" + ui.Warning.Render(fmt.Sprintf("%s waits for its sign-in: approve it with the host account%s at ", s.Name(), until)) + s.Status.SignInURL)
+// accountDetail says that evr-ptero has no account for the servers.
+func (m *Model) accountDetail() string {
+	if m.App == nil || len(m.servers) == 0 || m.App.Secrets.Account().Complete() {
+		return ""
 	}
-	return b.String()
-}
-
-// signInFirst is the flash for an action that needs a sign-in.
-func signInFirst() string {
-	if core.DeviceLinkEnabled() {
-		return "Sign in first: p uses your Discord ID and server password, l links this host (nevr-runtime 5.x only)."
+	for _, s := range m.servers { // accounts entered in the panel
+		if env := s.Panel.Env(); env["EVR_PASSWORD"] != "" {
+			return ""
+		}
 	}
-	return "Sign in first: p signs in with your Discord ID and server password."
+	return "\n" + ui.Warning.Render(m.wrap("The servers have no EchoVRCE account yet: press c to enter your Discord ID and EchoVRCE password.", 0))
 }

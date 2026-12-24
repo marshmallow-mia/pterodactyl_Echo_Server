@@ -2,19 +2,17 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/game"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/instance"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/nevr/config"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/auth"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/instance"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/legacy"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/panel"
 )
 
@@ -82,12 +80,12 @@ type MigrateMode struct{ Key, Title, Explain string }
 // MigrateModes are the ways of moving servers, recommended first.
 var MigrateModes = []MigrateMode{
 	{MigrateRecreate, "Replace them with new servers (like a fresh install)",
-		"Each old server is deleted in the panel and a new one is created on the nevr-runtime egg with the same port, " +
+		"Each old server is deleted in the panel and a new one is created on the Echo VR (Echo-RS) egg with the same port, " +
 			"name and owner. The new server gets a new ID and address in the panel: subusers, schedules, backups and " +
 			"databases of the old server are gone, and so are files in its own folder."},
 	{MigrateKeep, "Keep the panel servers, replace what is in them",
 		"Each server keeps its ID, address, subusers, schedules, backups and databases. Its egg, image, variables and " +
-			"mounts are switched to nevr-runtime and the egg's install step runs again; files in its own folder stay."},
+			"mounts are switched to Echo-RS and the egg's install step runs again; files in its own folder stay."},
 }
 
 // What a migration can delete afterwards.
@@ -198,9 +196,9 @@ func (a *App) FindLegacyFiles() LegacyFiles {
 		if dir == data || strings.HasPrefix(dir, data+"/") {
 			continue
 		}
-		if _, err := game.Verify(dir); err == nil && f.GameDir == "" {
+		if isGameDir(dir) && f.GameDir == "" {
 			f.GameDir = dir
-			f.LogsSize = game.DirSize(filepath.Join(dir, "logs"))
+			f.LogsSize = legacy.DirSize(filepath.Join(dir, "logs"))
 		}
 		if _, err := os.Stat(filepath.Join(dir, "start-echo.sh")); err == nil && f.ScriptsDir == "" {
 			f.ScriptsDir = dir
@@ -242,13 +240,10 @@ func (a *App) Removable(list []LegacyServer, f LegacyFiles) []Removal {
 	return out
 }
 
-// MigrateServers moves servers from an old Echo egg to the nevr-runtime egg
+// MigrateServers moves servers from an old Echo egg to the Echo VR egg
 // (see MigrateRecreate and MigrateKeep), then moves or deletes the old logs
-// and deletes what opts.Remove lists. The account comes from evr-ptero's secrets.
+// and deletes what opts.Remove lists.
 func (a *App) MigrateServers(ctx context.Context, list []LegacyServer, f LegacyFiles, opts MigrateOptions, say func(string)) error {
-	if m := a.Secrets.Missing(); len(m) > 0 {
-		return fmt.Errorf("%w (%v missing)", ErrNoAccount, m)
-	}
 	if err := opts.Validate(); err != nil {
 		return err
 	}
@@ -287,11 +282,11 @@ func (a *App) recreateServer(ctx context.Context, ls LegacyServer, say func(stri
 // replaceInServer keeps the panel server and replaces what is in it.
 func (a *App) replaceInServer(ctx context.Context, ls LegacyServer, say func(string)) error {
 	s, p := ls.Server, a.Panel()
-	env := a.Env(a.Cfg.Defaults.Merge(instance.Settings{}), a.Cfg.GameSource)
+	env := a.Env(a.Cfg.Defaults.Merge(instance.Settings{}), auth.Account{})
 	if err := p.UpdateStartup(ctx, s, a.Cfg.Panel.EggID, a.Cfg.Image, "evr-supervisor", env, false); err != nil {
 		return fmt.Errorf("%s: %w", s.Name, err)
 	}
-	say(s.Name + ": now on the nevr-runtime egg")
+	say(s.Name + ": now on the Echo VR (Echo-RS) egg")
 	if l := a.Local(); l != nil {
 		if err := l.DetachMounts(ctx, s.ID, a.Cfg.Panel.MountIDs); err != nil {
 			return fmt.Errorf("%s: removing the old mounts: %w", s.Name, err)
@@ -303,7 +298,7 @@ func (a *App) replaceInServer(ctx context.Context, ls LegacyServer, say func(str
 	if err := p.Reinstall(ctx, s.ID); err != nil {
 		return fmt.Errorf("%s: reinstall: %w", s.Name, err)
 	}
-	say(s.Name + ": reinstalling with the nevr-runtime egg")
+	say(s.Name + ": reinstalling with the new egg")
 	return a.startWhenInstalled(ctx, s, say)
 }
 
@@ -312,8 +307,8 @@ func (a *App) cleanupLegacy(ctx context.Context, list []LegacyServer, f LegacyFi
 	if f.GameDir != "" {
 		switch opts.Logs {
 		case "", LogsMove:
-			dst := filepath.Join(a.Cfg.DataDir, game.V1LogsDir)
-			n, err := game.MoveLogs(f.GameDir, dst)
+			dst := filepath.Join(a.Cfg.DataDir, legacy.V1LogsDir)
+			n, err := legacy.MoveLogs(f.GameDir, dst)
 			if err != nil {
 				return fmt.Errorf("moving the old logs: %w", err)
 			}
@@ -365,7 +360,7 @@ func (a *App) cleanupLegacy(ctx context.Context, list []LegacyServer, f LegacyFi
 		}
 	}
 	if remove[RemoveScripts] && f.RepoDir != "" {
-		if err := game.RemoveEntries(f.RepoDir, f.RepoEntries); err != nil {
+		if err := legacy.RemoveEntries(f.RepoDir, f.RepoEntries); err != nil {
 			return fmt.Errorf("deleting the old scripts: %w", err)
 		}
 		say("deleted the old scripts in " + f.RepoDir)
@@ -398,63 +393,13 @@ func (a *App) HideLegacy(list []LegacyServer) error {
 	return a.Save()
 }
 
-// LegacyCredentials reads the account from an old game directory: config.yaml
-// (nevr 4.x) or the serverdb/login URLs in config.json (EchoRelay era).
-func LegacyCredentials(gameDir string) (discordID, password, httpKey string) {
-	if b, err := os.ReadFile(filepath.Join(gameDir, "_local", "config.yaml")); err == nil {
-		if c, err := config.Parse(b); err == nil {
-			discordID, password, httpKey = c.Identity.DiscordID, c.Auth.Password, c.Auth.HTTPKey
-		}
-	}
-	if discordID != "" && password != "" {
-		return
-	}
-	var cj map[string]any
-	if b, err := os.ReadFile(filepath.Join(gameDir, "_local", "config.json")); err == nil && json.Unmarshal(b, &cj) == nil {
-		for _, k := range []string{"serverdb_host", "loginservice_host"} {
-			s, _ := cj[k].(string)
-			if u, err := url.Parse(s); err == nil {
-				q := u.Query()
-				if discordID == "" {
-					discordID = q.Get("discordid")
-				}
-				if password == "" {
-					password = q.Get("password")
-				}
-			}
-		}
-	}
-	return
-}
-
-// LegacyAccount is an account an old installation left on this host.
-type LegacyAccount struct {
-	DiscordID, Password, HTTPKey string
-	Dir                          string // the game directory it was read from
-}
-
 // LegacyGameDir is where the v1 guide put the game files (a panel mount).
 const LegacyGameDir = "/opt/ready-at-dawn-echo-arena"
 
-// FindLegacyAccount looks for a Discord ID and password in the game folders
-// old Echo eggs used: the v1 mount, the folders Wings may mount and the old
-// servers' own volumes.
-func (a *App) FindLegacyAccount(list []LegacyServer) (LegacyAccount, bool) {
-	wc, _, _ := ReadWingsConfig()
-	data := a.Cfg.Panel.WingsData
-	if wc.System.Data != "" {
-		data = wc.System.Data
-	}
-	var uuids []string
-	for _, ls := range list {
-		uuids = append(uuids, ls.Server.UUID)
-	}
-	for _, dir := range legacyDirs(wc.AllowedMounts, data, uuids) {
-		if id, pw, key := LegacyCredentials(dir); id != "" && pw != "" {
-			return LegacyAccount{DiscordID: id, Password: pw, HTTPKey: key, Dir: dir}, true
-		}
-	}
-	return LegacyAccount{}, false
+// isGameDir reports whether dir is an Echo VR game folder.
+func isGameDir(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "bin", "win10", "echovr.exe"))
+	return err == nil
 }
 
 // legacyDirs lists the folders that may hold an old game tree, most likely first.
@@ -471,15 +416,4 @@ func legacyDirs(allowedMounts []string, wingsData string, uuids []string) []stri
 		}
 	}
 	return dirs
-}
-
-// UseLegacyAccount signs in with an account found by FindLegacyAccount. Its
-// HTTP key is kept unless one is set already.
-func (a *App) UseLegacyAccount(ctx context.Context, acc LegacyAccount, say func(string)) error {
-	if acc.HTTPKey != "" && a.Secrets[config.EnvHTTPKey] == "" {
-		a.Secrets[config.EnvHTTPKey] = acc.HTTPKey
-	}
-	say("Signing in with Discord ID " + acc.DiscordID + " from " + acc.Dir)
-	_, err := a.UsePassword(ctx, acc.DiscordID, acc.Password, say)
-	return err
 }

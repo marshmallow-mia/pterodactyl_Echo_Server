@@ -13,13 +13,12 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
-	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/instance"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/nevr/config"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/auth"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/instance"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/core"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/egg"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/panelinstall"
@@ -45,12 +44,12 @@ func Execute(version string) int {
 	g := &globals{out: os.Stdout}
 	root := &cobra.Command{
 		Use:   "evr-ptero",
-		Short: "Run Echo VR dedicated servers (nevr-runtime) on Pterodactyl or Pelican",
+		Short: "Run Echo VR dedicated servers (Echo-RS) on Pterodactyl or Pelican",
 		Long: `evr-ptero sets up Pterodactyl or Pelican for Echo VR servers and manages them:
-the egg, the node's shared game files, servers, runtime updates, alerts and metrics.
+the egg, servers, the EchoVRCE account, Echo-RS updates, alerts and metrics.
 
 Run it without arguments for the interactive TUI. Nothing here is required:
-you can import egg/egg-echovr-nevr.json yourself and manage everything in the panel.`,
+you can import egg/egg-echovr.json yourself and manage everything in the panel.`,
 		SilenceUsage: true, SilenceErrors: true, Version: version,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if TUI == nil || !term.IsTerminal(int(os.Stdout.Fd())) {
@@ -60,12 +59,10 @@ you can import egg/egg-echovr-nevr.json yourself and manage everything in the pa
 		},
 	}
 	root.PersistentFlags().StringVar(&g.dir, "config-dir", pcfg.Dir(), "configuration directory")
-	root.PersistentFlags().BoolVar(&core.DeviceLinkFlow, "device-link", false, "offer the old host-wide echovrce.com/device link (nevr-runtime 5.x only; also "+core.DeviceLinkEnv+"=1)")
-	_ = root.PersistentFlags().MarkHidden("device-link")
 	root.PersistentPreRun = func(*cobra.Command, []string) { panelinstall.SetStateDir(g.dir) }
 	root.PersistentFlags().BoolVar(&g.json, "json", false, "print JSON")
 	root.PersistentFlags().BoolVarP(&g.yes, "yes", "y", false, "do not ask for confirmation")
-	root.AddCommand(initCmd(g), panelCmd(g), eggCmd(g), filesCmd(g), serverCmd(g), accountCmd(g), runtimeCmd(g), migrateCmd(g), agentCmd(g), updateCmd(g), postUpdateCmd(g))
+	root.AddCommand(initCmd(g), panelCmd(g), eggCmd(g), serverCmd(g), accountCmd(g), runtimeCmd(g), migrateCmd(g), agentCmd(g), updateCmd(g), postUpdateCmd(g))
 	if err := root.ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		if hint := hintFor(err); hint != "" {
@@ -83,10 +80,6 @@ func hintFor(err error) string {
 	switch {
 	case errors.Is(err, pcfg.ErrNotInitialized):
 		return "Set up with: evr-ptero (the wizard) or evr-ptero init --help"
-	case errors.Is(err, core.ErrNoAccount):
-		return "Sign in with: evr-ptero account set (Discord ID and server password), or evr-ptero account code (each server's console code, nevr-runtime v6.9.0+)"
-	case errors.Is(err, core.ErrSignInByCode):
-		return "Each server's console in the panel shows its code; evr-ptero account set signs in with a password instead"
 	case errors.Is(err, core.ErrNotSetUp):
 		return "Prepare the panel with: evr-ptero panel setup"
 	}
@@ -157,29 +150,23 @@ func splitList(s string) []string {
 func panelCmd(g *globals) *cobra.Command {
 	cmd := &cobra.Command{Use: "panel", Short: "Connect to and prepare the panel"}
 	var o core.SetupOptions
-	var passwordStdin, noLink bool
+	var acc func() (auth.Account, error)
 	setup := &cobra.Command{
 		Use:   "setup",
-		Short: "Prepare the panel: API keys, node, shared files, egg, mounts, allocations",
+		Short: "Prepare the panel: API keys, node, Echo-RS, egg, mount, allocations",
 		Long: `Connects to the panel and prepares it for Echo VR servers. Safe to run again.
 
 On the panel host with Pterodactyl 1.x, API keys are created automatically and
-the egg and mounts are installed directly. With a remote panel pass --app-key
+the egg and mount are installed directly. With a remote panel pass --app-key
 (and --client-key for power and console); on Pterodactyl 1.x import the egg and
-create the mounts yourself when asked.`,
+create the mount yourself when asked.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if passwordStdin {
-				p, err := readSecret("EchoVRCE server password: ")
-				if err != nil {
-					return err
-				}
-				o.Account.Password = p
-			}
-			app, err := core.Setup(cmd.Context(), g.dir, o, g.step)
-			if err != nil {
+			var err error
+			if o.Account, err = acc(); err != nil {
 				return err
 			}
-			return linkAfterSetup(cmd, g, app, noLink)
+			_, err = core.Setup(cmd.Context(), g.dir, o, g.step)
+			return err
 		},
 	}
 	f := setup.Flags()
@@ -190,15 +177,11 @@ create the mounts yourself when asked.`,
 	f.StringVar(&o.BindIP, "bind-ip", "", "node IP to create allocations on")
 	f.StringVar(&o.Alias, "alias", "", "allocation alias shown in the panel (e.g. the public IP)")
 	f.IntVar(&o.Ports, "ports", 0, "make sure this many ports from 6792 are allocated")
-	f.StringVar(&o.GameSource, "game-source", "", "mount (shared files, default) or download (copy per server)")
-	f.StringVar(&o.DataDir, "data-dir", "", "shared files on the node (default /srv/echovr)")
+	f.StringVar(&o.DataDir, "data-dir", "", "where the node keeps its Echo-RS versions (default /srv/echovr)")
 	f.StringVar(&o.Image, "image", "", "server image (default "+pcfg.DefaultImage+")")
 	f.IntVar(&o.OwnerID, "owner", 0, "panel user ID that owns new servers (default: first admin)")
-	f.BoolVar(&o.SkipFiles, "skip-files", false, "do not install the shared game files now")
-	f.StringVar(&o.Account.DiscordID, "discord-id", "", "EchoVRCE host account Discord ID")
-	f.StringVar(&o.Account.HTTPKey, "http-key", "", "EchoVRCE backend HTTP key (default: the public key)")
-	f.BoolVar(&passwordStdin, "password-stdin", false, "read the EchoVRCE password from stdin")
-	f.BoolVar(&noLink, "no-link", false, "with --device-link and no password: do not link this host at echovrce.com/device now")
+	f.BoolVar(&o.SkipFiles, "skip-files", false, "do not install Echo-RS on the node now")
+	acc = addAccountFlags(setup)
 	cmd.AddCommand(setup)
 	panelInstallCmds(g, cmd)
 	cmd.AddCommand(panelPasswordCmd(g), panelLoginCmd(g), panelPluginCmd(g))
@@ -211,8 +194,8 @@ create the mounts yourself when asked.`,
 			}
 			c := a.Cfg.Panel
 			return g.print(c, func(w io.Writer) {
-				fmt.Fprintf(w, "Panel:  %s (%s, local %t)\nNode:   #%d\nEgg:    #%d (nest %q)\nMounts: %v\nOwner:  user #%d\nPorts:  on %s (alias %s)\nShared files: %s (%s)\n",
-					c.URL, c.Kind, c.Local, c.NodeID, c.EggID, c.Nest, c.MountIDs, c.OwnerID, c.BindIP, c.Alias, a.Cfg.DataDir, a.Cfg.GameSource)
+				fmt.Fprintf(w, "Panel:  %s (%s, local %t)\nNode:   #%d\nEgg:    #%d (nest %q)\nMounts: %v\nOwner:  user #%d\nPorts:  on %s (alias %s)\nEcho-RS: %s\n",
+					c.URL, c.Kind, c.Local, c.NodeID, c.EggID, c.Nest, c.MountIDs, c.OwnerID, c.BindIP, c.Alias, a.Cfg.StoreDir())
 			})
 		},
 	})
@@ -249,48 +232,6 @@ func eggCmd(g *globals) *cobra.Command {
 	return cmd
 }
 
-func filesCmd(g *globals) *cobra.Command {
-	cmd := &cobra.Command{Use: "files", Short: "Shared game files and runtimes on the node"}
-	var dir, runtime, channel, mirror string
-	install := &cobra.Command{
-		Use: "install", Short: "Install the game and nevr-runtime into a directory (the egg's install script uses this too)",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			a, aerr := g.app()
-			if dir == "" {
-				dir = pcfg.DefaultDataDir
-				if aerr == nil {
-					dir = a.Cfg.DataDir
-				}
-			}
-			if channel == "" && aerr == nil && a.Cfg.Runtime.Channel != "pinned" {
-				channel = a.Cfg.Runtime.Channel
-			}
-			last := ""
-			return core.InstallFiles(cmd.Context(), dir, runtime, channel, mirror, func(step, detail string) {
-				line := "[" + step + "] " + detail
-				if strings.HasPrefix(step, "Game: Downloading") {
-					if line != last {
-						fmt.Fprintf(g.out, "\r\033[K%s", line)
-						last = line
-					}
-					return
-				}
-				if last != "" {
-					fmt.Fprintln(g.out)
-					last = ""
-				}
-				fmt.Fprintln(g.out, line)
-			})
-		},
-	}
-	install.Flags().StringVar(&dir, "dir", "", "target directory (default: data_dir, /srv/echovr)")
-	install.Flags().StringVar(&runtime, "runtime", "current", `nevr-runtime tag or "current"`)
-	install.Flags().StringVar(&channel, "channel", "", "nEVR channel whose release \"current\" installs (default: the config's, else stable)")
-	install.Flags().StringVar(&mirror, "mirror", "", "rsync mirror for the game files")
-	cmd.AddCommand(install)
-	return cmd
-}
-
 func serverCmd(g *globals) *cobra.Command {
 	cmd := &cobra.Command{Use: "server", Aliases: []string{"servers", "s"}, Short: "Echo VR servers in the panel"}
 	cmd.AddCommand(&cobra.Command{
@@ -305,14 +246,14 @@ func serverCmd(g *globals) *cobra.Command {
 				return err
 			}
 			type row struct {
-				Name, Identifier, State, Runtime, Registered string
+				Name, Identifier, State, Version, Registered string
 				Port, Matches, Restarts                      int
 			}
 			var rows []row
 			for _, s := range list {
 				r := row{Name: s.Name(), Identifier: s.Panel.Identifier, State: s.State(), Port: s.Port}
 				if st := s.Status; st != nil {
-					r.Runtime, r.Matches, r.Restarts = st.RuntimeVersion, st.SessionsTotal, st.Restarts
+					r.Version, r.Matches, r.Restarts = st.RuntimeVersion, st.SessionsTotal, st.Restarts
 					if st.PublicIP != "" {
 						r.Registered = fmt.Sprintf("%s:%d", st.PublicIP, st.Port)
 					}
@@ -326,9 +267,9 @@ func serverCmd(g *globals) *cobra.Command {
 				}
 				var t [][]string
 				for _, r := range rows {
-					t = append(t, []string{r.Name, r.Identifier, strconv.Itoa(r.Port), r.State, dash(r.Runtime), dash(r.Registered), strconv.Itoa(r.Matches), strconv.Itoa(r.Restarts)})
+					t = append(t, []string{r.Name, r.Identifier, strconv.Itoa(r.Port), r.State, dash(r.Version), dash(r.Registered), strconv.Itoa(r.Matches), strconv.Itoa(r.Restarts)})
 				}
-				g.table("NAME\tID\tPORT\tSTATE\tRUNTIME\tREGISTERED AS\tMATCHES\tRESTARTS", t)
+				g.table("NAME\tID\tPORT\tSTATE\tECHO-RS\tREGISTERED AS\tMATCHES\tRESTARTS", t)
 			})
 		},
 	})
@@ -356,7 +297,7 @@ func serverCmd(g *globals) *cobra.Command {
 	create.Flags().StringVar(&regions, "regions", "", "comma-separated regions")
 	create.Flags().StringVar(&guilds, "guilds", "", "comma-separated guild IDs")
 	cmd.AddCommand(create)
-	cmd.AddCommand(serverAPICmd(g), serverTelemetryCmd(g), serverMatchCmd(g))
+	cmd.AddCommand(serverMatchCmd(g))
 	for _, sig := range []string{"start", "stop", "restart", "kill"} {
 		sig := sig
 		cmd.AddCommand(&cobra.Command{
@@ -383,7 +324,7 @@ func serverCmd(g *globals) *cobra.Command {
 		})
 	}
 	cmd.AddCommand(&cobra.Command{
-		Use: "reinstall SERVER", Short: "Run the egg's install step again (e.g. after switching GAME_SOURCE)", Args: cobra.ExactArgs(1),
+		Use: "reinstall SERVER", Short: "Run the egg's install step again", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := g.app()
 			if err != nil {
@@ -432,8 +373,8 @@ func serverCmd(g *globals) *cobra.Command {
 		},
 	})
 	var eRegions, eGuilds, eRuntime string
-	var eTick, eTTL int
-	var noRestart bool
+	var eTick int
+	var noRestart, eAllocate bool
 	edit := &cobra.Command{
 		Use: "edit SERVER", Short: "Change a server's settings (restarts it if running)", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -453,23 +394,23 @@ func serverCmd(g *globals) *cobra.Command {
 				if fl.Changed("guilds") {
 					set.Guilds = splitList(eGuilds)
 				}
-				if fl.Changed("runtime") {
+				if fl.Changed("version") {
 					set.Runtime = eRuntime
 				}
 				if fl.Changed("tick-rate") {
 					set.TickRate = eTick
 				}
-				if fl.Changed("empty-ttl") {
-					set.EmptyTTL = eTTL
+				if fl.Changed("allocate-only") {
+					set.AllocateOnly = eAllocate
 				}
 			}, !noRestart)
 		},
 	}
 	edit.Flags().StringVar(&eRegions, "regions", "", "comma-separated regions")
 	edit.Flags().StringVar(&eGuilds, "guilds", "", "comma-separated guild IDs")
-	edit.Flags().StringVar(&eRuntime, "runtime", "", `nevr-runtime tag or "current"`)
-	edit.Flags().IntVar(&eTick, "tick-rate", 0, "tick rate (10-1000)")
-	edit.Flags().IntVar(&eTTL, "empty-ttl", 0, "empty server TTL in seconds")
+	edit.Flags().StringVar(&eRuntime, "version", "", `Echo-RS release like v0.8.4 or "current"`)
+	edit.Flags().IntVar(&eTick, "tick-rate", 0, "frames a second (10-240)")
+	edit.Flags().BoolVar(&eAllocate, "allocate-only", false, "keep the server out of public matchmaking")
 	edit.Flags().BoolVar(&noRestart, "no-restart", false, "apply at the next restart")
 	cmd.AddCommand(edit)
 	return cmd
@@ -482,157 +423,86 @@ func dash(s string) string {
 	return s
 }
 
-func accountCmd(g *globals) *cobra.Command {
-	cmd := &cobra.Command{Use: "account", Short: "EchoVRCE host account: console code or password, test and list registered servers"}
-	var discordID, httpKey, gameDir string
-	var passwordStdin, applyAll, noPassword bool
-	link := func(cmd *cobra.Command, a *core.App) error {
-		if !core.DeviceLinkEnabled() {
-			return core.ErrDeviceLinkOff
+// addAccountFlags adds --discord-id and --password-stdin; the returned function
+// reads the account (empty without the flags).
+func addAccountFlags(cmd *cobra.Command) func() (auth.Account, error) {
+	var id string
+	var stdin bool
+	cmd.Flags().StringVar(&id, "discord-id", "", "Discord ID of the EchoVRCE host account")
+	cmd.Flags().BoolVar(&stdin, "password-stdin", false, "read the host account's EchoVRCE password from stdin")
+	return func() (auth.Account, error) {
+		if (id != "") != stdin {
+			return auth.Account{}, errors.New("--discord-id and --password-stdin go together")
 		}
-		g.say("%s\n", core.ResetPasswordNote)
-		_, err := a.UseDeviceLink(cmd.Context(), func(url, code string, expires time.Time) {
-			g.say("Open %s and approve the code %s (valid until %s).", url, code, expires.Local().Format(time.TimeOnly))
-		}, func(s string) { g.say("%s", s) })
-		return err
+		if !stdin {
+			return auth.Account{}, nil
+		}
+		p, err := readSecret("EchoVRCE password: ")
+		if err != nil {
+			return auth.Account{}, err
+		}
+		acc := auth.Account{DiscordID: id, Password: p}
+		return acc, acc.Validate()
 	}
-	set := &cobra.Command{
-		Use: "set", Short: "Sign in with a Discord ID and server password, and update every server",
+}
+
+func accountCmd(g *globals) *cobra.Command {
+	cmd := &cobra.Command{Use: "account", Short: "The EchoVRCE host account the servers register with"}
+	cmd.AddCommand(&cobra.Command{
+		Use: "status", Aliases: []string{"ls"}, Short: "Show the account and whether EchoVRCE takes it",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			a, err := g.app()
 			if err != nil {
 				return err
 			}
-			if httpKey != "" {
-				a.Secrets[config.EnvHTTPKey] = httpKey
-				if err := a.Secrets.Save(a.Dir); err != nil {
-					return err
-				}
+			acc := a.Secrets.Account()
+			res := struct {
+				DiscordID string `json:"discord_id,omitempty"`
+				Username  string `json:"username,omitempty"`
+				SignedIn  bool   `json:"signed_in"`
+				Error     string `json:"error,omitempty"`
+			}{DiscordID: acc.DiscordID}
+			name, err := core.CheckAccount(cmd.Context(), acc)
+			if err != nil {
+				res.Error = err.Error()
+			} else {
+				res.Username, res.SignedIn = name, true
 			}
-			if noPassword {
-				return a.UseSignInCode(cmd.Context(), func(s string) { g.say("%s", s) })
-			}
-			id, pw := discordID, ""
-			if gameDir != "" {
-				oldID, oldPW, key := core.LegacyCredentials(gameDir)
-				if oldID == "" {
-					return fmt.Errorf("no credentials found in %s/_local", gameDir)
+			return g.print(res, func(w io.Writer) {
+				if res.SignedIn {
+					fmt.Fprintf(w, "signed in as %s (Discord ID %s)\n", res.Username, res.DiscordID)
+				} else {
+					fmt.Fprintf(w, "%s\n", res.Error)
 				}
-				if id == "" {
-					id = oldID
-				}
-				pw = oldPW
-				if key != "" && httpKey == "" {
-					a.Secrets[config.EnvHTTPKey] = key
-				}
+			})
+		},
+	})
+	var id string
+	set := &cobra.Command{
+		Use: "set", Short: "Set the Discord ID and EchoVRCE password", Args: cobra.NoArgs,
+		Long:    "Checks the account with EchoVRCE, stores it (readable by root only) and puts it\ninto every Echo VR server's variables. Servers that host no match restart. The\npassword is asked for, or read from stdin when something is piped in.",
+		Example: `  echo "$PASSWORD" | evr-ptero account set --discord-id 1234`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			a, err := g.app()
+			if err != nil {
+				return err
 			}
 			if id == "" {
-				id = a.Secrets[config.EnvDiscordID]
+				id = a.Secrets.Account().DiscordID
 			}
-			// Ask for what is still missing when someone is at the terminal.
-			if id == "" && term.IsTerminal(int(os.Stdin.Fd())) {
-				fmt.Fprint(os.Stderr, "Discord user ID of the EchoVRCE host account: ")
-				fmt.Scanln(&id)
-				id = strings.TrimSpace(id)
+			if err := auth.ValidDiscordID(id); err != nil {
+				return fmt.Errorf("--discord-id: %w", err)
 			}
-			if id == "" {
-				return errors.New("--discord-id is required")
+			p, err := readSecret("EchoVRCE password: ")
+			if err != nil {
+				return err
 			}
-			if passwordStdin || pw == "" {
-				if pw, err = readSecret("EchoVRCE server password: "); err != nil {
-					return err
-				}
-			}
-			_, err = a.UsePassword(cmd.Context(), id, pw, func(s string) { g.say("%s", s) })
+			_, err = a.SetAccount(cmd.Context(), auth.Account{DiscordID: id, Password: p}, func(s string) { g.say("%s", s) })
 			return err
 		},
 	}
-	set.Flags().StringVar(&discordID, "discord-id", "", "Discord user ID")
-	set.Flags().StringVar(&httpKey, "http-key", "", "backend HTTP key (default: the public key nevr-runtime embeds)")
-	set.Flags().BoolVar(&passwordStdin, "password-stdin", false, "read the password from stdin")
-	set.Flags().BoolVar(&noPassword, "no-password", false, "remove the password: each server signs in by its console code (same as account code)")
-	set.Flags().StringVar(&gameDir, "from-game-dir", "", "take the account from an old game directory's _local/config.yaml or config.json")
-	set.Flags().BoolVar(&applyAll, "apply", false, "")
-	_ = set.Flags().MarkDeprecated("apply", "every server is always updated now")
+	set.Flags().StringVar(&id, "discord-id", "", "Discord ID of the host account (default: the stored one)")
 	cmd.AddCommand(set)
-	cmd.AddCommand(&cobra.Command{
-		Use: "code", Short: "Sign in by the code each server prints on its console instead of a password (nevr-runtime v6.9.0+)",
-		Long: `Removes the stored password and Discord ID and updates every server
-(idle ones restart now, one in a match once it ends). Each server then
-prints a sign-in code on its console in the panel at its next start:
-approve it at echovrce.com/device with the host account. The server keeps
-the sign-in, so a restart does not ask again.`,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			a, err := g.app()
-			if err != nil {
-				return err
-			}
-			return a.UseSignInCode(cmd.Context(), func(s string) { g.say("%s", s) })
-		},
-	})
-	cmd.AddCommand(&cobra.Command{
-		Use:    "link",
-		Hidden: true,
-		Short:  "Link this host at echovrce.com/device (old, nevr-runtime 5.x only; needs --device-link)",
-		Long: `Shows a short code to approve at echovrce.com/device, stores the resulting
-refresh token in /etc/evr-ptero/device.json and takes the Discord ID from the
-backend account. A stored password is removed, and every server gets the link
-in its _local/.credentials.json (running ones restart).
-
-Only nevr-runtime 5.x servers use this link, so this runs only with
---device-link or EVR_DEVICE_LINK=1. From v6.9.0 on use evr-ptero account code:
-each server shows its own sign-in code.`,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			a, err := g.app()
-			if err != nil {
-				return err
-			}
-			return link(cmd, a)
-		},
-	})
-	cmd.AddCommand(&cobra.Command{
-		Use: "test", Short: "Sign in and list hostable guilds",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			a, err := g.app()
-			if err != nil {
-				return err
-			}
-			s, err := a.Login(cmd.Context())
-			if err != nil {
-				return err
-			}
-			return g.print(map[string]any{"username": s.Username, "host_guilds": s.HostGuilds()}, func(w io.Writer) {
-				fmt.Fprintf(w, "Signed in as %s; %s\n", s.Username, s.HostSummary())
-				for _, gid := range s.HostGuilds() {
-					fmt.Fprintln(w, "  "+gid)
-				}
-			})
-		},
-	})
-	cmd.AddCommand(&cobra.Command{
-		Use: "servers", Short: "Servers the backend has registered for the account",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			a, err := g.app()
-			if err != nil {
-				return err
-			}
-			s, err := a.Login(cmd.Context())
-			if err != nil {
-				return err
-			}
-			list, err := a.Auth().MyServers(cmd.Context(), s)
-			if err != nil {
-				return err
-			}
-			return g.print(list, func(w io.Writer) {
-				var rows [][]string
-				for _, sv := range list {
-					rows = append(rows, []string{sv.CreatedAt.Local().Format(time.DateTime), sv.Region, sv.LobbyType, strconv.Itoa(sv.Players)})
-				}
-				g.table("REGISTERED\tREGION\tLOBBY\tPLAYERS", rows)
-			})
-		},
-	})
 	return cmd
 }
 

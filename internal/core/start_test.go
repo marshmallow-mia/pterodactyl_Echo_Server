@@ -34,7 +34,7 @@ func panelAnswering(t *testing.T, statuses ...int) (*App, *atomic.Int32) {
 	old := retryWait
 	retryWait = time.Millisecond
 	t.Cleanup(func() { retryWait = old })
-	cfg := &pcfg.Config{GameSource: "download"}
+	cfg := &pcfg.Config{}
 	cfg.Panel.URL, cfg.Panel.Kind = srv.URL, panel.Pelican
 	return &App{Dir: t.TempDir(), Cfg: cfg, Secrets: pcfg.Secrets{pcfg.SecretClientKey: "k"}}, &calls
 }

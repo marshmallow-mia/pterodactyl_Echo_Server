@@ -377,15 +377,17 @@ func (c *Client) Eggs(ctx context.Context) ([]Egg, error) {
 	return out, nil
 }
 
-// FindEgg returns the egg with the given name.
-func (c *Client) FindEgg(ctx context.Context, name string) (Egg, bool, error) {
+// FindEgg returns the egg with one of the given names.
+func (c *Client) FindEgg(ctx context.Context, names ...string) (Egg, bool, error) {
 	eggs, err := c.Eggs(ctx)
 	if err != nil {
 		return Egg{}, false, err
 	}
-	for _, e := range eggs {
-		if e.Name == name {
-			return e, true, nil
+	for _, name := range names {
+		for _, e := range eggs {
+			if e.Name == name {
+				return e, true, nil
+			}
 		}
 	}
 	return Egg{}, false, nil
@@ -414,7 +416,7 @@ func (c *Client) ImportEgg(ctx context.Context, data []byte, update *Egg) (Egg, 
 		}
 		var body bytes.Buffer
 		mw := multipart.NewWriter(&body)
-		fw, _ := mw.CreateFormFile("import_file", "egg-echovr-nevr.json")
+		fw, _ := mw.CreateFormFile("import_file", "egg-echovr.json")
 		fw.Write(data)
 		mw.Close()
 		path := "/api/admin/eggs/import"
@@ -423,7 +425,7 @@ func (c *Client) ImportEgg(ctx context.Context, data []byte, update *Egg) (Egg, 
 		}
 		return decode(c.do(ctx, http.MethodPost, path, c.ClientKey, &body, mw.FormDataContentType(), &raw))
 	}
-	return Egg{}, errors.New("Pterodactyl 1.x cannot import eggs over its API; run evr-ptero on the panel host or import egg/egg-echovr-nevr.json in Admin → Nests")
+	return Egg{}, errors.New("Pterodactyl 1.x cannot import eggs over its API; run evr-ptero on the panel host or import egg/egg-echovr.json in Admin → Nests")
 }
 
 // Server is a panel server.

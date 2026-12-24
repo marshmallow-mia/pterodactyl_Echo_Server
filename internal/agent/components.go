@@ -10,25 +10,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/game"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/ghrel"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/notify"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/selfupdate"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/update"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/updates"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/ghrel"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/notify"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/selfupdate"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/update"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/updates"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/core"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/panelinstall"
 )
 
-// Components are the parts evr-ptero updates: itself, the node's shared game
-// files, nevr-runtime, and the panel and Wings when they run on this host.
+// Components are the parts evr-ptero updates: itself, Echo-RS, and
+// the panel and Wings when they run on this host.
 func Components(app *core.App, log func(string)) []updates.Component {
 	comps := []updates.Component{
 		&updates.Self{U: &selfupdate.Updater{Repo: core.Repo, Binary: "evr-ptero", Current: core.Version}, After: PostUpdate(app.Dir)},
-	}
-	gameDir := filepath.Join(app.Cfg.DataDir, "game")
-	if _, err := os.Stat(gameDir); err == nil || app.Cfg.GameSource == "mount" {
-		comps = append(comps, &updates.Game{In: game.Installer{Dir: gameDir}})
 	}
 	comps = append(comps, &updates.Runtime{U: Updater(app, log), Policy: func() update.Policy {
 		return app.Policy()

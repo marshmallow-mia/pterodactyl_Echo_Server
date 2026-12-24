@@ -3,12 +3,12 @@ package panelinstall
 import (
 	"testing"
 
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/ghrel"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/nevr"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/echors"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/ghrel"
 )
 
 func rel(tag string, pre bool) ghrel.Release {
-	return ghrel.Release{Tag: tag, Version: nevr.MustParseVersion(tag), Prerelease: pre}
+	return ghrel.Release{Tag: tag, Version: echors.MustParseVersion(tag), Prerelease: pre}
 }
 
 func TestPanelChannels(t *testing.T) {

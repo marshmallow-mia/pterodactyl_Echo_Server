@@ -14,9 +14,6 @@
                     @else
                         <x-filament::badge :color="$stateColor">{{ $stateLabel }}</x-filament::badge>
                     @endif
-                    <x-filament::badge :color="$apiOn ? 'gray' : 'warning'" icon="tabler-chart-bar">
-                        {{ trans('echovr-match::match.api.label') }}: {{ trans($apiOn ? 'echovr-match::match.api.on' : 'echovr-match::match.api.off') }}
-                    </x-filament::badge>
                 </div>
                 <div style="font-size:1.125rem;font-weight:600">
                     @if ($m)
@@ -41,12 +38,6 @@
                 <x-filament::button tag="a" :href="$pageUrl" color="gray" size="sm" icon="tabler-trophy">
                     {{ trans('echovr-match::match.scoreboard') }}
                 </x-filament::button>
-                @if ($canToggle)
-                    <x-filament::button size="sm" :color="$apiOn ? 'gray' : 'primary'" wire:click="toggleApi"
-                        wire:confirm="{{ trans('echovr-match::match.api.confirm') }}">
-                        {{ trans($apiOn ? 'echovr-match::match.api.turn_off' : 'echovr-match::match.api.turn_on') }}
-                    </x-filament::button>
-                @endif
             </div>
         </div>
         @include('echovr-match::partials.notice')

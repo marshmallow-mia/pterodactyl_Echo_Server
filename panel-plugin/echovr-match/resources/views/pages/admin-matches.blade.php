@@ -20,7 +20,6 @@
                                 <th style="{{ $head }}">{{ trans('echovr-match::match.score') }}</th>
                                 <th style="{{ $head }}">{{ trans('echovr-match::match.clock') }}</th>
                                 <th style="{{ $head }}">{{ trans('echovr-match::match.cols.player') }}</th>
-                                <th style="{{ $head }}">{{ trans('echovr-match::match.api.label') }}</th>
                                 <th style="{{ $head }}">{{ trans('echovr-match::match.health.serverdb') }}</th>
                                 <th style="{{ $head }}"></th>
                             </tr>
@@ -31,7 +30,6 @@
                                     $m = $r['match']['data'] ?? null;
                                     $active = $m && ($m['active'] ?? false);
                                     [$stateLabel, $stateColor] = Format::state($r['status']['state'] ?? null);
-                                    $api = $r['status']['session_api'] ?? null;
                                 @endphp
                                 <tr style="border-bottom:1px solid rgb(127 127 127 / .12)" wire:key="srv-{{ $r['server']->uuid }}">
                                     <td style="{{ $cell }};font-weight:500">
@@ -52,19 +50,17 @@
                                         @else — @endif
                                     </td>
                                     <td style="{{ $cell }}">
-                                        @if ($m && isset($m['blue'], $m['orange']) && !Format::isLobby($m))
-                                            <span style="font-weight:600;color:{{ Format::BLUE }}">{{ Format::points($m['blue']['points'] ?? 0, $m['percent'] ?? false) }}</span> :
-                                            <span style="font-weight:600;color:{{ Format::ORANGE }}">{{ Format::points($m['orange']['points'] ?? 0, $m['percent'] ?? false) }}</span>
+                                        @if ($m && isset($m['blue'], $m['orange']) && !empty($m['scored']))
+                                            <span style="font-weight:600;color:{{ Format::BLUE }}">{{ Format::points($m['blue']['points'] ?? 0) }}</span> :
+                                            <span style="font-weight:600;color:{{ Format::ORANGE }}">{{ Format::points($m['orange']['points'] ?? 0) }}</span>
                                         @else — @endif
                                     </td>
                                     <td style="{{ $cell }}">
                                         @if ($active)
-                                            @if (!empty($m['round']) && empty($m['clock_display'])) {{ trans('echovr-match::match.round_n', ['n' => $m['round']]) }} @endif
-                                            {{ Format::clock($m) }} <span style="opacity:.6">{{ Format::phase($m) }}</span>
+                                            {{ $m['clock_display'] ?? '' }} <span style="opacity:.6">{{ $m['status'] ?? '' }}</span>
                                         @endif
                                     </td>
                                     <td style="{{ $cell }}">{{ $active && ($m['players'] ?? 0) > 0 ? $m['players'] : '' }}</td>
-                                    <td style="{{ $cell }}">{{ $api ?? '—' }}</td>
                                     <td style="{{ $cell }}">
                                         @php $db = $r['status']['serverdb'] ?? ''; @endphp
                                         @if ($db === 'connected')
@@ -72,9 +68,6 @@
                                         @elseif ($db === 'disconnected')
                                             <x-filament::badge color="danger">{{ trans('echovr-match::match.health.disconnected') }}</x-filament::badge>
                                         @else — @endif
-                                        @if (!empty($r['status']['crash_recoveries']))
-                                            <div style="color:#ef4444;font-size:.75rem">{{ trans('echovr-match::match.health.crashes', ['n' => $r['status']['crash_recoveries']]) }}</div>
-                                        @endif
                                     </td>
                                     <td style="{{ $cell }}">
                                         @if ($r['url'])

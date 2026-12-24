@@ -1,5 +1,5 @@
 // Package pcfg is evr-ptero's configuration: config.yaml for settings and
-// secrets.env (0600) for API keys and the EchoVRCE account.
+// secrets.env (0600) for API keys.
 package pcfg
 
 import (
@@ -13,11 +13,11 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/instance"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/nevr"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/nevr/config"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/updates"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/version"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/auth"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/echors"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/instance"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/updates"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/version"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/panel"
 )
 
@@ -46,27 +46,35 @@ const (
 	SecretAppKey    = "PANEL_APP_KEY"
 	SecretClientKey = "PANEL_CLIENT_KEY"
 	SecretWebhook   = "EVR_DISCORD_WEBHOOK"
+	SecretDiscordID = "EVR_DISCORD_ID"
+	SecretPassword  = "EVR_PASSWORD" // the EchoVRCE account's
+	// Their names in 2.x.
+	oldDiscordID = "NEVR_DISCORD_ID"
+	oldPassword  = "NEVR_PASSWORD"
 )
 
-// Mount names created in the panel.
+// Names of the mounts in the panel.
 const (
-	MountGame = "echovr-game"
-	MountNevr = "echovr-nevr"
+	MountEchoRS = "echovr-echo-rs"
+	// Of 2.x; setup removes them from the panel.
+	OldMountGame = "echovr-game"
+	OldMountNevr = "echovr-nevr"
 )
+
+// ConfigVersion is the format of config.yaml: 2 came with Echo-RS.
+const ConfigVersion = 2
 
 // Config is evr-ptero's configuration.
 type Config struct {
-	Version int    `yaml:"version"`
-	Panel   Panel  `yaml:"panel"`
-	DataDir string `yaml:"data_dir"`        // shared game files + runtimes on the node
-	Image   string `yaml:"image,omitempty"` // empty = DefaultImage
-	// GameSource for new servers: mount (shared files) or download (private copy).
-	GameSource string            `yaml:"game_source"`
-	Defaults   instance.Settings `yaml:"defaults"`
-	Resources  Resources         `yaml:"resources"`
-	Runtime    RuntimePolicy     `yaml:"runtime"`
-	Updates    UpdatePolicy      `yaml:"updates"`
-	Notify     struct {
+	Version   int               `yaml:"version"`
+	Panel     Panel             `yaml:"panel"`
+	DataDir   string            `yaml:"data_dir"`        // the node's Echo-RS versions
+	Image     string            `yaml:"image,omitempty"` // empty = DefaultImage
+	Defaults  instance.Settings `yaml:"defaults"`
+	Resources Resources         `yaml:"resources"`
+	Runtime   RuntimePolicy     `yaml:"runtime"`
+	Updates   UpdatePolicy      `yaml:"updates"`
+	Notify    struct {
 		Events []string `yaml:"events,omitempty"`
 	} `yaml:"notify,omitempty"`
 	Metrics struct {
@@ -109,16 +117,9 @@ type Resources struct {
 	CPU      int `yaml:"cpu_percent"`
 }
 
-// RuntimePolicy is the nevr-runtime update policy.
+// RuntimePolicy says which Echo-RS version the servers run.
 type RuntimePolicy struct {
-	// Updater is UpdaterNevr (from v6.18.0 on the runtime updates itself to
-	// its channel's release; evr-ptero keeps the node's store, and so the
-	// host DLL, on that release) or UpdaterHost (evr-ptero updates it, with
-	// the canary, and turns the runtime's own update off).
-	Updater string `yaml:"updater"`
-	// Channel is one of nEVR's channels (stable, beta, ...: the release nEVR's
-	// manifest names) or "pinned" (Pinned; only with UpdaterHost). Before
-	// updater existed it was "pre" (GitHub's newest), "stable" or "pinned".
+	// Channel is stable, beta or "pinned" (then Pinned is the version).
 	Channel string `yaml:"channel"`
 	Pinned  string `yaml:"pinned,omitempty"`
 	// Before updates: existed; read once and moved there.
@@ -126,32 +127,11 @@ type RuntimePolicy struct {
 	CheckHours int   `yaml:"check_hours,omitempty"`
 }
 
-// Runtime updaters (RuntimePolicy.Updater).
-const (
-	UpdaterNevr = "nevr"
-	UpdaterHost = "evr-ptero"
-)
-
-// SelfUpdateEnv is the servers' environment for the policy: who keeps a
-// runtime current (evr-supervisor's EVR_RUNTIME_UPDATER) and the channel.
-func (r RuntimePolicy) SelfUpdateEnv() map[string]string {
-	who := nevr.UpdaterHost
-	if r.Updater == UpdaterNevr {
-		who = nevr.UpdaterNevr
-	}
-	ch := nevr.ChannelName(r.Channel)
-	if ch == "pinned" { // a pin is evr-ptero's; the channel is not used then
-		ch = nevr.DefaultChannel
-	}
-	return map[string]string{"EVR_RUNTIME_UPDATER": who, "NEVR_UPDATE_CHANNEL": ch}
-}
-
 // UpdatePolicy says how each part is updated: off, notify or auto.
 type UpdatePolicy struct {
 	CheckHours int    `yaml:"check_hours,omitempty"` // default 6
 	Window     string `yaml:"window,omitempty"`      // "04:00-06:00": automatic installs only then
 	Self       string `yaml:"self"`                  // evr-ptero itself
-	Game       string `yaml:"game"`
 	Runtime    string `yaml:"runtime"`
 	Panel      string `yaml:"panel"` // the panel on this host
 	Wings      string `yaml:"wings"` // Wings on this host
@@ -162,26 +142,29 @@ type UpdatePolicy struct {
 // Settings converts the policy for the updates package.
 func (u UpdatePolicy) Settings() updates.Settings {
 	return updates.Settings{CheckHours: u.CheckHours, Window: u.Window, Modes: map[string]updates.Mode{
-		"self": updates.Mode(u.Self), "game": updates.Mode(u.Game), "runtime": updates.Mode(u.Runtime),
+		"self": updates.Mode(u.Self), "runtime": updates.Mode(u.Runtime),
 		"panel": updates.Mode(u.Panel), "wings": updates.Mode(u.Wings)}}
 }
 
 func (u *UpdatePolicy) modes() map[string]*string {
-	return map[string]*string{"self": &u.Self, "game": &u.Game, "runtime": &u.Runtime, "panel": &u.Panel, "wings": &u.Wings}
+	return map[string]*string{"self": &u.Self, "runtime": &u.Runtime, "panel": &u.Panel, "wings": &u.Wings}
 }
 
 // migrate moves settings from older config versions and fills defaults.
 func (c *Config) migrate() {
-	// A config from before updater: evr-ptero kept updating, on nEVR's
-	// stable channel from now on (the old channels followed GitHub's
-	// releases, which no nEVR channel does). A pin stays.
-	if c.Runtime.Updater == "" {
-		c.Runtime.Updater = UpdaterHost
-		if c.Runtime.Channel != "pinned" {
-			c.Runtime.Channel = nevr.DefaultChannel
+	// Before Echo-RS: channels, pins and versions were nEVR's, and the old
+	// mounts are the game's and nEVR's.
+	if c.Version < ConfigVersion {
+		c.Version = ConfigVersion
+		c.Runtime.Channel, c.Runtime.Pinned = echors.DefaultChannel, ""
+		c.Defaults.Runtime = "current"
+		c.Defaults.TickRate = min(c.Defaults.TickRate, instance.MaxTickRate)
+		c.Panel.MountIDs = nil
+		if strings.HasPrefix(c.Image, ImageRepo+":") {
+			c.Image = ""
 		}
 	}
-	c.Runtime.Channel = nevr.ChannelName(c.Runtime.Channel)
+	c.Runtime.Channel = echors.ChannelName(c.Runtime.Channel)
 	if c.Runtime.AutoUpdate != nil {
 		if c.Updates.Runtime == "" {
 			c.Updates.Runtime = string(updates.Notify)
@@ -208,11 +191,11 @@ func (c *Config) migrate() {
 
 // New returns defaults.
 func New() *Config {
-	c := &Config{Version: 1, DataDir: DefaultDataDir, Image: DefaultImage, GameSource: "mount",
-		Defaults:  instance.Settings{TickRate: config.DefaultTickRate, PublisherLock: "echovrce", Runtime: "current"},
+	c := &Config{Version: ConfigVersion, DataDir: DefaultDataDir, Image: DefaultImage,
+		Defaults:  instance.Settings{TickRate: instance.DefaultTickRate, Runtime: "current"},
 		Resources: Resources{MemoryMB: 0, DiskMB: 2048},
-		Runtime:   RuntimePolicy{Updater: UpdaterNevr, Channel: nevr.DefaultChannel},
-		Updates:   UpdatePolicy{CheckHours: 6, Self: "notify", Game: "notify", Runtime: "auto", Panel: "notify", Wings: "notify"},
+		Runtime:   RuntimePolicy{Channel: echors.DefaultChannel},
+		Updates:   UpdatePolicy{CheckHours: 6, Self: "notify", Runtime: "auto", Panel: "notify", Wings: "notify"},
 	}
 	c.Panel.Nest = DefaultNest
 	c.Panel.WingsData = "/var/lib/pterodactyl/volumes"
@@ -242,6 +225,7 @@ func Load(dir string) (*Config, error) {
 		return nil, err
 	}
 	c := New()
+	c.Version = 0
 	c.Updates = UpdatePolicy{}
 	c.Runtime = RuntimePolicy{} // what the file leaves out, migrate fills in
 	if err := yaml.Unmarshal(b, c); err != nil {
@@ -264,22 +248,13 @@ func (c *Config) Validate() error {
 	if !filepath.IsAbs(c.DataDir) {
 		errs = append(errs, fmt.Errorf("data_dir must be absolute, got %q", c.DataDir))
 	}
-	if c.GameSource != "mount" && c.GameSource != "download" {
-		errs = append(errs, fmt.Errorf("game_source must be mount or download, got %q", c.GameSource))
-	}
-	switch u := c.Runtime.Updater; {
-	case u != UpdaterNevr && u != UpdaterHost:
-		errs = append(errs, fmt.Errorf("runtime.updater must be %s or %s, got %q", UpdaterNevr, UpdaterHost, u))
-	case c.Runtime.Channel == "pinned" && u == UpdaterNevr:
-		errs = append(errs, fmt.Errorf("runtime.channel pinned needs runtime.updater %s (nEVR would update itself away from the pin)", UpdaterHost))
-	}
 	switch ch := c.Runtime.Channel; {
 	case ch == "pinned":
 		if c.Runtime.Pinned == "" {
 			errs = append(errs, errors.New("runtime.channel is pinned but runtime.pinned is empty"))
 		}
-	case !nevr.ChannelOK(ch):
-		errs = append(errs, fmt.Errorf("runtime.channel must be one of nEVR's channels (stable, beta, ...) or pinned, got %q", ch))
+	case !echors.ChannelOK(ch):
+		errs = append(errs, fmt.Errorf("runtime.channel must be stable, beta or pinned, got %q", ch))
 	}
 	for k, m := range c.Updates.modes() {
 		if _, err := updates.ParseMode(*m, updates.Notify); err != nil {
@@ -320,9 +295,8 @@ func (c *Config) Save(dir string) error {
 	return writeAtomic(c.path, append([]byte("# evr-ptero configuration\n"), b...), 0o644)
 }
 
-// GameDir and NevrDir are the shared directories on the node.
-func (c *Config) GameDir() string { return filepath.Join(c.DataDir, "game") }
-func (c *Config) NevrDir() string { return filepath.Join(c.DataDir, "nevr") }
+// StoreDir is where the node keeps its Echo-RS versions.
+func (c *Config) StoreDir() string { return filepath.Join(c.DataDir, "echo-rs") }
 
 // Secrets from secrets.env.
 type Secrets map[string]string
@@ -359,7 +333,7 @@ func (s Secrets) Save(dir string) error {
 	}
 	sort.Strings(keys)
 	var b strings.Builder
-	b.WriteString("# evr-ptero secrets (mode 0600): panel API keys, EchoVRCE host account, webhook.\n")
+	b.WriteString("# evr-ptero secrets (mode 0600): panel API keys, EchoVRCE account, webhook.\n")
 	for _, k := range keys {
 		if strings.ContainsAny(s[k], "\r\n") {
 			return fmt.Errorf("secret %s contains a line break", k)
@@ -369,18 +343,31 @@ func (s Secrets) Save(dir string) error {
 	return writeAtomic(filepath.Join(dir, "secrets.env"), []byte(b.String()), 0o600)
 }
 
-// DeviceFile holds the echovrce.com device link (refresh token), 0600.
-const DeviceFile = "device.json"
-
-// Missing lists the account secrets a password sign-in still lacks: the
-// Discord ID. Without a password nothing is missing: from nevr-runtime v6.9.0
-// on each server signs in by a code it prints on its console (a 5.x server by
-// a device link made earlier).
-func (s Secrets) Missing() []string {
-	if s[config.EnvPassword] != "" && s[config.EnvDiscordID] == "" {
-		return []string{config.EnvDiscordID}
+// Account is the EchoVRCE account the servers register with, under its 2.x
+// names too.
+func (s Secrets) Account() auth.Account {
+	first := func(keys ...string) string {
+		for _, k := range keys {
+			if v := s[k]; v != "" {
+				return v
+			}
+		}
+		return ""
 	}
-	return nil
+	return auth.Account{DiscordID: first(SecretDiscordID, oldDiscordID), Password: first(SecretPassword, oldPassword)}
+}
+
+// SetAccount stores the account, or forgets it when a is empty.
+func (s Secrets) SetAccount(a auth.Account) {
+	for _, k := range []string{SecretDiscordID, SecretPassword, oldDiscordID, oldPassword} {
+		delete(s, k)
+	}
+	if a.DiscordID != "" {
+		s[SecretDiscordID] = a.DiscordID
+	}
+	if a.Password != "" {
+		s[SecretPassword] = a.Password
+	}
 }
 
 func writeAtomic(path string, data []byte, mode os.FileMode) error {
