@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/auth"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/core"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/egg"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/panelinstall"
@@ -21,9 +21,7 @@ type installFlags struct {
 	dryRun, skipSetup bool
 	bindIP, alias     string
 	ports             int
-	passwordStdin     bool
-	noLink            bool
-	account           struct{ discordID, httpKey, password string }
+	account           func() (auth.Account, error)
 }
 
 func addInstallFlags(cmd *cobra.Command, f *installFlags) {
@@ -53,50 +51,27 @@ func addInstallFlags(cmd *cobra.Command, f *installFlags) {
 	fl.StringVar(&f.bindIP, "bind-ip", "", "node IP for game port allocations (default: this host's main address)")
 	fl.StringVar(&f.alias, "alias", "", "allocation alias shown in the panel (e.g. the public IP)")
 	fl.IntVar(&f.ports, "ports", 10, "game ports to allocate from 6792")
-	fl.StringVar(&f.account.discordID, "discord-id", "", "EchoVRCE host account Discord ID")
-	fl.StringVar(&f.account.httpKey, "http-key", "", "EchoVRCE backend HTTP key (default: the public key)")
-	fl.BoolVar(&f.passwordStdin, "password-stdin", false, "read the EchoVRCE password from stdin")
-	fl.BoolVar(&f.noLink, "no-link", false, "with --device-link and no password: do not link this host at echovrce.com/device now")
+	f.account = addAccountFlags(cmd)
 }
 
-// linkAfterSetup says how the servers sign in after a setup without a
-// password: by each server's console code, or, with the device link on, by
-// linking the host at echovrce.com/device now.
-func linkAfterSetup(cmd *cobra.Command, g *globals, app *core.App, noLink bool) error {
-	switch {
-	case !app.HasAccount():
-		g.say("No EchoVRCE sign-in yet. Sign in with: evr-ptero account set (Discord ID and server password)")
-	case !app.SignsInByCode():
-	case !core.DeviceLinkEnabled():
-		g.say("\nNo password given: %s.\nEach server's console in the panel shows its code; evr-ptero account set signs in with a password instead.", core.SignInCodeNote)
-	case noLink:
-		g.say("No EchoVRCE sign-in yet. Link this host later with: evr-ptero account link --device-link")
-	default:
-		g.say("\nNo password given: linking this host at echovrce.com/device (skip with --no-link).")
-		g.say("%s", core.ResetPasswordNote)
-		_, err := app.UseDeviceLink(cmd.Context(), func(url, code string, expires time.Time) {
-			g.say("Open %s and approve the code %s (valid until %s).", url, code, expires.Local().Format(time.TimeOnly))
-		}, func(s string) { g.say("%s", s) })
-		if err != nil {
-			return err
-		}
+// nextSteps says how the servers sign in and points at servers of an old egg.
+func nextSteps(cmd *cobra.Command, g *globals, app *core.App) error {
+	if !app.Secrets.Account().Complete() {
+		g.say("\nSign-in: %s. See the links with: evr-ptero account status", core.SignInNote)
 	}
 	// Old servers are the next step: moving them, not creating new ones.
 	if list, err := app.LegacyServers(cmd.Context()); err == nil && len(list) > 0 {
-		g.say("\n%d server(s) are still on an old Echo egg. Move them to nevr-runtime on their ports with:\n  evr-ptero migrate run", len(list))
+		g.say("\n%d server(s) are still on an old Echo egg. Move them to Echo-RS on their ports with:\n  evr-ptero migrate run", len(list))
 	}
 	return nil
 }
 
 func runInstall(cmd *cobra.Command, g *globals, f *installFlags) error {
-	f.o.HTTPSPorts = panelinstall.Ports(f.https)
-	if f.passwordStdin {
-		p, err := readSecret("EchoVRCE server password: ")
-		if err != nil {
-			return err
-		}
-		f.account.password = p
+	acc, err := f.account()
+	if err != nil {
+		return err
 	}
+	f.o.HTTPSPorts = panelinstall.Ports(f.https)
 	r := &panelinstall.Runner{DryRun: f.dryRun, Log: func(s string) { g.say("%s", s) }}
 	res, err := panelinstall.Install(cmd.Context(), f.o, r)
 	if f.dryRun {
@@ -114,14 +89,13 @@ func runInstall(cmd *cobra.Command, g *globals, f *installFlags) error {
 	if bind == "" {
 		bind = core.MainIP()
 	}
-	o := core.SetupOptions{URL: res.URL, APIURL: res.APIURL, AppKey: res.AppKey, ClientKey: res.ClientKey, NodeID: res.NodeID, BindIP: bind, Alias: f.alias, Ports: f.ports}
-	o.Account.DiscordID, o.Account.HTTPKey, o.Account.Password = f.account.discordID, f.account.httpKey, f.account.password
+	o := core.SetupOptions{URL: res.URL, APIURL: res.APIURL, AppKey: res.AppKey, ClientKey: res.ClientKey, NodeID: res.NodeID, BindIP: bind, Alias: f.alias, Ports: f.ports, Account: acc}
 	g.say("")
 	app, err := core.Setup(cmd.Context(), g.dir, o, g.step)
 	if err != nil {
 		return err
 	}
-	return linkAfterSetup(cmd, g, app, f.noLink)
+	return nextSteps(cmd, g, app)
 }
 
 func panelInstallCmds(g *globals, panel *cobra.Command) {
@@ -185,27 +159,23 @@ func initCmd(g *globals) *cobra.Command {
 			case "install":
 				return runInstall(cmd, g, f)
 			case "connect":
-				o := core.SetupOptions{URL: url, AppKey: appKey, ClientKey: clientKey, BindIP: f.bindIP, Alias: f.alias, Ports: f.ports}
-				o.Account.DiscordID, o.Account.HTTPKey = f.account.discordID, f.account.httpKey
-				if f.passwordStdin {
-					p, err := readSecret("EchoVRCE server password: ")
-					if err != nil {
-						return err
-					}
-					o.Account.Password = p
+				acc, err := f.account()
+				if err != nil {
+					return err
 				}
+				o := core.SetupOptions{URL: url, AppKey: appKey, ClientKey: clientKey, BindIP: f.bindIP, Alias: f.alias, Ports: f.ports, Account: acc}
 				app, err := core.Setup(cmd.Context(), g.dir, o, g.step)
 				if err != nil {
 					return err
 				}
-				return linkAfterSetup(cmd, g, app, f.noLink)
+				return nextSteps(cmd, g, app)
 			case "egg":
 				for _, fm := range []string{"ptdl", "plcn"} {
 					if err := writeEgg(fm, ""); err != nil {
 						return err
 					}
 				}
-				g.say("Wrote egg-echovr-nevr.json (Pterodactyl) and egg-echovr-nevr.yaml (Pelican).\nImport one in the panel, then see the README for the shared-files mounts.")
+				g.say("Wrote egg-echovr.json (Pterodactyl) and egg-echovr.yaml (Pelican).\nImport one in the panel and create servers with it; nothing else is needed.")
 				return nil
 			}
 			return fmt.Errorf("--mode must be install, connect or egg")
@@ -232,9 +202,9 @@ func writeEgg(format, image string) error {
 	if err != nil {
 		return err
 	}
-	name := "egg-echovr-nevr.json"
+	name := "egg-echovr.json"
 	if format == "plcn" {
-		name = "egg-echovr-nevr.yaml"
+		name = "egg-echovr.yaml"
 	}
 	return os.WriteFile(name, append(b, '\n'), 0o644)
 }

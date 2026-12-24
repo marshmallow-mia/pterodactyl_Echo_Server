@@ -1,14 +1,17 @@
 # Echo VR Server on Pterodactyl and Pelican
 
-Run Echo VR dedicated servers with [nevr-runtime](https://github.com/EchoTools/nevr-runtime) on
+Run Echo VR dedicated servers with [Echo-RS](https://github.com/echo-vrce/Echo-RS) on
 [Pterodactyl](https://pterodactyl.io) or [Pelican](https://pelican.dev). `evr-ptero` sets everything up: it can install
 the panel and Wings for you, or prepare a panel you already run, or just give you the egg. After that it manages the
 servers from a dashboard in the terminal or with plain commands. You can also manage the servers in the panel.
+Echo-RS is a server of its own: it needs neither Echo VR's game files nor Wine, and runs on x86-64 and ARM64.
 
 ![The evr-ptero dashboard with three servers](docs/images/ptero-dashboard.svg)
 
 > No panel wanted? See [Echo-VR-Server-on-Docker](https://github.com/marshmallow-mia/Echo-VR-Server-on-Docker).
-> It uses the same image and runtime handling.
+> It uses the same image and the same supervisor.
+>
+> Running 2.x with nEVR? Read [Coming from 2.x](#coming-from-2x-nevr) first.
 
 ## Quick start
 
@@ -19,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/marshmallow-mia/pterodactyl_Echo_Se
 ```
 
 The installer downloads a checksum-verified `evr-ptero` binary of the newest release to `/usr/local/bin` (a
-pre-release while there is no stable one; `EVR_VERSION=v2.0.0` picks one) and opens the setup wizard. Choose one of:
+pre-release while there is no stable one; `EVR_VERSION=v3.0.0` picks one) and opens the setup wizard. Choose one of:
 
 - **Install a panel with Wings on this host.** Pick Pterodactyl 1.15 (stable), Pterodactyl 2.0 (beta) or Pelican 1.0
   (release candidate), then answer a few questions: the domain, your admin email and password (or leave it empty to have one generated),
@@ -35,17 +38,21 @@ pre-release while there is no stable one; `EVR_VERSION=v2.0.0` picks one) and op
 
 ![The wizard installing a panel](docs/images/ptero-install.svg)
 
-Then you choose how the servers sign in to EchoVRCE. By default no password is stored: from nevr-runtime 6.9.0 on,
-each server prints a sign-in code on its console in the panel the first time it starts. Open the link it shows (the
-evr-ptero dashboard shows it too), approve it with the host account, and the server keeps the sign-in, so restarts
-don't ask again. A code runs out after 5 minutes and the server then shows a new one. You can also sign in with your
-Discord ID and the server password you set for hosting with the EchoVRCE bot.
+**Each server shows a link the first time it starts**, on its console, in the dashboard and in `evr-ptero account status`: open
+it, sign in with your EchoVRCE host account and approve the server. It stays signed in. A link runs out after five minutes and
+a new one follows.
+
+You can use your Discord ID and **EchoVRCE password** (the one of your EchoVRCE account, not Discord's) for all servers instead:
+in the wizard, with `c`, then `p` in the dashboard, or with `evr-ptero account set`. They are kept in
+`/etc/evr-ptero/secrets.env`, which only root can read, and in the servers' variables, which only panel admins can see. Without
+a password the sign-in is in the server's own files (`account.json`), which whoever may open its files in the panel can read:
+use a password if you give servers to others.
 
 `evr-ptero` then installs everything the panel needs for Echo VR:
 
-- the game files and nevr-runtime, once per node;
+- Echo-RS, once per node;
 - the egg;
-- two read-only mounts;
+- a read-only mount;
 - the game port allocations.
 
 At the end the dashboard opens: press `a` to add servers. Run `sudo evr-ptero` again at any time to open it.
@@ -68,46 +75,43 @@ forward to a different port number points players at the wrong place.
 ## How it works
 
 ```
-/srv/echovr/                    on the node, shared by all servers
-  game/34.4.631547.1/           the game, verified
-  game/current → …
-  nevr/v6.6.0/                  nevr-runtime (BugSplat64.dll; from 6.0 also nevr-runtime.dll), checksum-verified
-  nevr/current → v6.6.0         switched by updates; servers follow at their next match
+/srv/echovr/echo-rs/            on the node, shared by all servers
+  v0.8.4/                       an Echo-RS release, checksum-verified
+  current → v0.8.4              switched by updates; servers follow once nobody plays on them
 /etc/evr-ptero/config.yaml      panel connection and server defaults
-/etc/evr-ptero/secrets.env      API keys and the account (mode 0600)
+/etc/evr-ptero/secrets.env      API keys (mode 0600)
 ```
 
 - **The egg** runs the image `ghcr.io/marshmallow-mia/echovr-pterodactyl`. The image is
-  [the Docker product's](https://github.com/marshmallow-mia/Echo-VR-Server-on-Docker) Wine image plus the Wings entrypoint.
-  The egg's variables are the server's settings: Discord ID, password, regions, guilds, tick rate and runtime version.
-- **Two read-only mounts** give every server the same game copy (`/opt/echovr/game`) and runtimes (`/opt/echovr/nevr`),
-  so a new server needs no 5 GB download. `evr-ptero` also adds the paths to Wings' `allowed_mounts`. Servers that
-  cannot use mounts can set `GAME_SOURCE=download` and get their own copy.
-- **`evr-supervisor`** runs inside each server and handles the runtime's quirks:
-  - It writes the runtime config and the port. nevr-runtime 5.4.2 ignores `-port`, so the port goes into a per-server
-    `netconfig_dedicatedserver.json`.
-  - For nevr-runtime 6.x it copies the signed `nevr-runtime.dll` and the config into the server's nEVR root
-    (`.wine/drive_c/users/container/AppData/Local/nevr/echovr` in the server's volume) before each start.
-  - It restarts the game after every match, because the runtime exits when a match ends.
-  - It detects rejected logins, unreachable ports and stuck registrations.
-  - It handles the runtime's shutdown hang, so a stop in the panel takes a few seconds.
+  [the Docker product's](https://github.com/marshmallow-mia/Echo-VR-Server-on-Docker) image plus the Wings entrypoint.
+  The egg's variables are the server's settings: an EchoVRCE password sign-in, regions, guilds, tick rate, Echo-RS version, and whether it stays out of
+  public matchmaking.
+- **A read-only mount** gives every server the Echo-RS versions of the node (`/opt/echovr/echo-rs`), so an update is
+  downloaded once. `evr-ptero` also adds the path to Wings' `allowed_mounts`. A server without the mount runs the version
+  in its image.
+- **`evr-supervisor`** runs inside each server:
+  - It starts Echo-RS on the server's port with its settings, and starts it again if it ends.
+  - It signs the server in: it shows a link to approve, or uses the password and says on the console when EchoVRCE refuses it.
+  - It switches to a new version once nobody plays on the server.
+  - A stop in the panel ends Echo-RS cleanly.
+  - It writes `status.json`, `match.json` and `match-history.json`, which the dashboard and the panel plugin read.
   - It prints `[evr] READY` once the server is registered, which the panel shows as Running.
 
 ## Dashboard
 
-`sudo evr-ptero` shows every Echo VR server of the panel with its state, the address it registered as, its runtime
+`sudo evr-ptero` shows every Echo VR server of the panel with its state, the address it registered as, its Echo-RS
 version, and how many matches and restarts it has had.
 
 | Key | Action |
 |---|---|
-| `enter` | live console from the panel (`f` follow, `a` show runtime noise, `/` filter) |
+| `enter` | live console from the panel (`f` follow, `a` show all lines, `/` filter) |
 | `s` / `x` / `r` / `K` | start / stop / restart / kill |
-| `a` / `e` / `d` | add servers / edit one (regions, guilds, tick rate, empty TTL, runtime pin) / delete |
+| `a` / `e` / `d` | add servers / edit one (regions, guilds, tick rate, Echo-RS version, matchmaking) / delete |
 | `i` | reinstall a server (runs the egg's install step again) |
-| `U` | updates of evr-ptero, the game files, nevr-runtime, the panel and Wings: install, pick a version, settings |
+| `U` | updates of evr-ptero, Echo-RS, the panel and Wings: install, pick a version, settings |
 | `M` | move servers from an old Echo egg: replace them or keep the panel servers, old logs, deleting the old files (only when the dashboard reports some) |
-| `c` | account: sign-in state and registered servers; `p` signs in with your Discord ID and server password, `o` takes the account from an old installation's game folder, `c` goes back to each server's console code |
-| `m` | more: updates, runtime versions, Discord alerts and the background service, moving servers from an old Echo egg, the panel connection, the panel admin login (show it, set or generate a new password), re-running the setup, the egg files, uninstalling the panel |
+| `c` | the EchoVRCE sign-ins and the links to approve; `p` uses a password for all servers |
+| `m` | more: updates, Echo-RS versions, Discord alerts and the background service, moving servers from an old Echo egg, the panel connection, the panel admin login (show it, set or generate a new password), re-running the setup, the egg files, uninstalling the panel |
 
 ![The m menu](docs/images/ptero-more.svg)
 
@@ -128,17 +132,16 @@ evr-ptero server edit NAME --tick-rate 90 --regions euw,default
 evr-ptero server start|stop|restart|kill NAME…
 evr-ptero server logs NAME               follow the console
 evr-ptero server reinstall|rm NAME
-evr-ptero server match NAME              the current or last match (match stats)
-evr-ptero server api|telemetry on|off NAME   the game's session API / nevr-runtime's telemetry stream
+evr-ptero server match NAME              the current or last match
 evr-ptero panel plugin install|remove|status   the panel's match plugin (Pelican)
-evr-ptero account code|set|test|servers  console code (default) or password sign-in; updates every server
+evr-ptero account status             which servers are signed in, and the links to approve
+evr-ptero account set --discord-id ID    use a password for all servers (asks for it, or reads it from stdin)
+evr-ptero account forget             remove the password; servers use links again
 evr-ptero runtime ls|use TAG|rollback|remove TAG|unmark TAG
 evr-ptero runtime use TAG               keep the servers on a version (also: rollback)
-evr-ptero runtime channel stable|beta|...|pinned TAG   the nEVR channel the runtime follows
-evr-ptero runtime updater nevr|evr-ptero              who keeps the runtime current
-evr-ptero update [check|ls|apply|settings]   evr-ptero itself, game files, nevr-runtime, panel, Wings
-evr-ptero agent install|uninstall|run|webhook URL  metrics, Discord alerts, automatic runtime updates
-evr-ptero files install                  game and runtime into a directory
+evr-ptero runtime channel stable|beta|pinned TAG   the Echo-RS channel the servers follow
+evr-ptero update [check|ls|apply|settings]   evr-ptero itself, Echo-RS, panel, Wings
+evr-ptero agent install|uninstall|run|webhook URL  metrics, Discord alerts, automatic updates
 evr-ptero egg export --format ptdl|plcn  the egg for importing by hand
 evr-ptero migrate detect|run             move servers from the old Echo egg
 ```
@@ -150,25 +153,17 @@ sudo evr-ptero init --mode install --product pelican --fqdn panel.example.org --
     --tls proxy --email you@example.org --ports 10
 ```
 
-Without `--discord-id` and `--password-stdin` each server signs in by the code on its console (nevr-runtime 6.9.0+);
-pass them to sign in with the password instead (`evr-ptero account set` adds it later, `evr-ptero account code` goes
-back).
-
 ## Match stats in the panel
 
 On Pelican, setup installs the plugin **echovr-match** (`evr-ptero panel plugin install|remove|status`). It reads what each
 server's supervisor writes into its volume through Wings, so the panel needs no access to the node's disk:
 
 - a match widget above the console: mode, map, score, clock and players;
-- a **Match** page per server: scoreboard, teams with ping and stats, events and play-by-play, the server's health,
-  finished matches, and a live map seen from above (players' heads and the disc, 5 times a second, to scale) of the arena
-  and of the social lobby (with its arena and combat sections, drawn by Spritz Metis Sprock). The lobby's map needs the
-  telemetry stream on and a nevr-runtime that sends lobby players (nevr-runtime #2306);
+- a **Match** page per server: both teams with their pings, events, the server's health and finished matches;
 - an admin overview of every Echo VR server's match.
 
-The game's session API (`EnableAPIAccess`) is on by default. Anyone with console access can switch it, and the telemetry
-stream, on the Match page. You can also use `evr-ptero server api|telemetry on|off NAME` or the dashboard (`t`, `T`). The
-plugin's `config/echovr-match.php` sets the refresh times (`poll`) and the live map's rate (`live_ms`, `0` = off).
+Echo-RS reports less than nEVR did: there are no player stats, no play-by-play and no live map for now. The plugin's
+`config/echovr-match.php` sets the refresh times (`poll`).
 
 ## Updates
 
@@ -180,8 +175,7 @@ the version), `c` checks again, `s` sets how each part is updated:
 | Part | What an update does | Default |
 |---|---|---|
 | `evr-ptero` | downloads the new release, checks it against `checksums.txt`, replaces the binary (the old one stays as `evr-ptero.prev`) and restarts; the egg and the servers move to the image released with it, each server at its next restart | notify |
-| game files | fetches missing or changed files of the node's shared copy from the mirror and verifies the build; servers use them from their next restart. Echo VR no longer changes, so this is a repair | notify |
-| nevr-runtime | installs the release nEVR's channel names (see below) and tries it on one idle server first; only if that server registers do the others switch, at their next match boundary. A version that fails is skipped (`evr-ptero runtime unmark TAG` allows it again) | auto |
+| Echo-RS | installs the newest release of the channel, checks it against its checksum and tries it on one idle server first; only if that server registers do the others switch, once nobody plays on them. A version that fails is skipped (`evr-ptero runtime unmark TAG` allows it again) | auto |
 | panel | backs up the panel files and database to `/var/backups/evr-ptero` (the last 3 are kept), maintenance mode, the new release, `composer install`, migrations, queue restart. If the panel API does not answer afterwards, the backup is restored | notify |
 | Wings | replaces the binary and restarts Wings; game servers keep running. If Wings does not come back, the old binary is put back | notify |
 
@@ -193,36 +187,18 @@ migration only goes forward. The same with commands:
 
 ```
 evr-ptero update                                   check everything
-evr-ptero update ls self|game|runtime|panel|wings  versions to choose from
+evr-ptero update ls self|runtime|panel|wings  versions to choose from
 evr-ptero update apply panel [--version V] [--dry-run]
 evr-ptero update settings --panel notify --wings auto --window 04:00-06:00 [--panel-channel beta]
-evr-ptero update settings --runtime-channel beta --runtime-updater nevr
+evr-ptero update settings --runtime-channel beta
 ```
 
-Mods will be one more part here.
+### Echo-RS versions
 
-### Who updates nevr-runtime
-
-From nevr-runtime 6.17.0 on the runtime updates itself at launch to the release its nEVR channel names in nEVR's
-manifest (`stable` unless picked; `beta`, ...). `evr-ptero runtime updater` decides who does it:
-
-- `nevr` (the default for new nodes): the runtime updates itself and follows the channel. evr-ptero still installs
-  that channel's release into the shared files (the host `BugSplat64.dll` comes only from there) and never moves a
-  runtime nEVR put in place backwards. Only 6.18.0 on can be left to update itself (6.17.x refuses the `update:` section of config.yaml that picks the channel, so it gets `-no-update`); evr-ptero keeps it on the channel's
-  release until it can.
-- `evr-ptero` (nodes set up before this version keep it): evr-ptero updates with the canary above, and each server
-  starts with `-no-update` (and from 6.18.0 `update.enabled: false`) and without what the runtime staged. Only here can a version be
-  pinned (`runtime channel pinned v6.17.0`).
-
-`evr-ptero runtime channel NAME` picks any channel nEVR's manifest lists (`evr-ptero runtime ls` shows them). Both
-settings reach the servers as the egg variables `EVR_RUNTIME_UPDATER` and `NEVR_UPDATE_CHANNEL` (admin-only); a change
-restarts idle servers and the others once their match ends. Nodes from before followed GitHub's newest release
-(`pre`), which no nEVR channel does; they move to `stable`.
-
-Picking a version works as in the launcher's "nEVR version": `evr-ptero runtime use v6.16.5`, Enter on the runtime
-screen or its version list (`c` → one version) installs it into the shared files if needed, makes it current and keeps
-the servers on it (`runtime channel pinned v6.16.5`, evr-ptero updating), older or newer, until you pick a channel
-again. A rollback stays on the version it goes back to as well.
+The servers follow a channel: `stable` (full releases, the default) or `beta` (pre-releases too).
+`evr-ptero runtime channel beta` switches it. To stay on one version, older or newer, pick it: `evr-ptero runtime use
+v0.8.4`, Enter on the versions screen, or `c` → one version there. It stays until you pick a channel again. A rollback
+stays on the version it goes back to as well.
 
 ## Alerts and metrics
 
@@ -240,21 +216,36 @@ A small background service on the node (dashboard: `m` → Discord alerts and th
 `evr-ptero` is not needed at run time; the egg and the image work on their own.
 
 1. Import the egg from the [release](https://github.com/marshmallow-mia/pterodactyl_Echo_Server/releases) matching your
-   panel: `egg-echovr-nevr.json` for Pterodactyl (Admin → Nests → Import Egg) or `egg-echovr-nevr.yaml` for Pelican
+   panel: `egg-echovr.json` for Pterodactyl (Admin → Nests → Import Egg) or `egg-echovr.yaml` for Pelican
    (Eggs → Import).
-2. Either create servers with `GAME_SOURCE=download`, which gives each server its own copy of the game, or share one
-   copy:
-   - Put the game in `/srv/echovr/game/current` and nevr-runtime in `/srv/echovr/nevr/current/BugSplat64.dll`
-     (`evr-ptero files install --dir /srv/echovr` does both).
-   - Add the paths to `allowed_mounts` in the Wings config.
-   - Create two read-only mounts, `/srv/echovr/game` → `/opt/echovr/game` and `/srv/echovr/nevr` → `/opt/echovr/nevr`,
-     for the egg and the node.
-3. Give each server one allocation in the game port range and fill in the egg variables.
+2. Create a server with one allocation in the game port range and fill in the egg variables. Echo-RS is in the image, so
+   there is nothing to download or mount.
+3. Start it and open the link on its console to approve it with your EchoVRCE host account (or give it the Discord ID and
+   EchoVRCE password first). It then says `signed in as …` and `[evr] READY`. The console command `sign-out` asks again.
+
+## Coming from 2.x (nEVR)
+
+3.0 replaces nEVR with Echo-RS. Update `evr-ptero` with `U` → evr-ptero: it then runs the panel setup itself, which updates
+the egg and the servers. If you update with the installer instead, run `sudo evr-ptero panel setup` afterwards. Each server
+changes over at its next restart.
+
+- **Kept:** the servers, their ports, regions and guilds. The tick rate too, up to 240.
+- **Sign-in:** if 2.x used your Discord ID and EchoVRCE password, there is nothing to do. Servers that signed in with a link
+  try the sign-in they have; if EchoVRCE no longer takes it, they show a new link to approve (`c` in the dashboard, or
+  `sudo evr-ptero account status`).
+- **Versions:** channels, pins and versions were nEVR's, so every server starts on Echo-RS's `stable` channel.
+- **Gone for now:** the live map, player stats and play-by-play on the panel's Match page.
+- **Left alone:** the game files (`/srv/echovr/game`), nEVR (`/srv/echovr/nevr`), and the `.wine` and `echovr` folders in the
+  servers' volumes. Nothing uses them any more; delete them when you like.
+
+**Without evr-ptero**, importing the new egg over the old one makes the panel drop the values of the old variables. Write
+down each server's regions, guilds and account first, import `egg-echovr.json` or `.yaml` over the old egg, set each server's image
+to the new one, and fill them in again.
 
 ## Moving from v1
 
 The old guide and egg are kept on the [`v1`](https://github.com/marshmallow-mia/pterodactyl_Echo_Server/tree/v1) branch.
-The panel and Wings stay; the old servers are moved to the nevr-runtime egg.
+The panel and Wings stay; the old servers are moved to the Echo-RS egg.
 
 On the panel host, run `sudo evr-ptero` and pick "Use an existing panel". When the dashboard finds servers on an old
 Echo egg, it says so; press `M` (or `m` → Move servers from an old Echo egg) and pick the servers. The form explains
@@ -263,7 +254,7 @@ both ways of moving them:
 - **Replace them with new servers** (recommended): each old server is deleted and a new one is created on the same
   port, with the same name and owner, like a fresh install. It gets a new ID in the panel; subusers, schedules, backups
   and databases of the old server are gone.
-- **Keep the panel servers**: each keeps its ID, subusers, schedules and backups; its egg, image, variables and mounts
+- **Keep the panel servers**: each keeps its ID, subusers, schedules and backups; its egg, image, variables and mount
   are switched and the egg's install step runs again.
 
 The old logs (`/opt/ready-at-dawn-echo-arena/logs/`) are moved to `/srv/echovr/logs/v1/`; you can also keep them where
@@ -271,28 +262,25 @@ they are or delete them. The form then asks whether to delete the old checkout (
 old game folder and the old egg with its mounts. Nothing is deleted unless you pick it and confirm. The cron jobs of
 the v1 guide (`move_logs.sh`, the log cleanup) are removed together with the folder they point into.
 
-If evr-ptero has no account yet, the same form signs in first, by default with the account the old servers used (read
-from the old game folder's `_local/config.json`).
+The moved servers sign in like new ones: each shows a link to approve, unless a password is stored.
 
 ```sh
 sudo evr-ptero init                                # connect to the panel
-sudo evr-ptero migrate detect                      # the old servers, files and account
+sudo evr-ptero migrate detect                      # the old servers and files
 sudo evr-ptero migrate run --mode recreate         # or --mode keep; asks what to delete
 sudo evr-ptero migrate run --mode recreate --logs move --remove scripts,game,panel --yes
 ```
 
-Without `--remove`, `migrate run` asks for each part; `--yes` alone deletes nothing. To take the account from an old
-game folder on its own: account screen → `o`, or `evr-ptero account set --from-game-dir /opt/ready-at-dawn-echo-arena`.
+Without `--remove`, `migrate run` asks for each part; `--yes` alone deletes nothing.
 
 ## Troubleshooting
 
 - A server that stays at "starting" in the dashboard shows the reason in its console. Common ones:
-  - `bad_credentials`: the backend rejected the Discord ID or password.
-  - `udp_unreachable`: the backend could not reach the game port; check the 1:1 port forward.
-  - `registration_rejected`: the server did not register in time.
-  - `sign_in`: a server without a password could not get a sign-in code from EchoVRCE; it tries again.
-- A server in **approve code** state waits for its sign-in: open the link in its console or in the dashboard and approve
-  it with the host account.
+  - `registration_failed`: EchoVRCE did not take the server in time. Check the 1:1 port forward and the regions and guilds.
+  - `invalid_config`: a setting of the server is wrong; the message names it.
+  - `sign_in`: EchoVRCE can't be asked for a link right now, or does not accept the Discord ID and password. Set them with
+    `c` in the dashboard or `evr-ptero account set`.
+- A server **to approve** waits for you to open its link (`c` in the dashboard, or its console).
 - Under Proxmox LXC, Docker needs `nesting=1,keyctl=1`.
 - Can't log in to the panel? `m` → Panel admin login and password (or `sudo evr-ptero panel login --show-password`)
   shows the admin login; set a new password there or with `evr-ptero panel password`. "Forgot password" in the panel
@@ -307,10 +295,10 @@ go build ./cmd/evr-ptero
 docker build -f image/Dockerfile -t echovr-pterodactyl:dev .
 ```
 
-The shared packages (game files, runtime releases, `config.yaml`, the EchoVRCE account API, the supervisor, status,
-metrics, alerts, updates) come from the Docker repo's `pkg/`.
+The shared packages (Echo-RS releases, the account, the supervisor, status, metrics, alerts, updates) come from the Docker
+repo's `pkg/`.
 
 ## License
 
-GNU General Public License v3.0. Echo VR is property of Meta / Ready At Dawn and is not included; nevr-runtime is
-Apache-2.0 by EchoTools.
+GNU General Public License v3.0. Echo VR is property of Meta / Ready At Dawn and is not included. Echo-RS is MIT-licensed by
+[echo-vrce](https://github.com/echo-vrce/Echo-RS).

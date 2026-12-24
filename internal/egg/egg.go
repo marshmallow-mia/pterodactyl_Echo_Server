@@ -11,8 +11,12 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Name is the egg's name in the panel; evr-ptero finds its egg by it.
-const Name = "Echo VR (nevr-runtime)"
+// Name is the egg's name in the panel.
+const Name = "Echo VR (Echo-RS)"
+
+// Names are the names evr-ptero finds its egg by, 2.x's last: that egg is
+// updated in place, so its servers stay on it.
+var Names = []string{Name, "Echo VR (nevr-runtime)"}
 
 // UUID is stable so Pelican updates the same egg on re-import.
 const UUID = "6a3c1e5e-8f4b-4d2a-9c71-3e0f5b7d2a10"
@@ -36,39 +40,28 @@ type Spec struct {
 // Variables lists the egg's variables; names avoid Pelican's reserved ones.
 func Variables() []Variable {
 	return []Variable{
-		{"Discord ID", "Discord user ID of the EchoVRCE host account; needed only with the server password. Leave both empty: the console shows a sign-in code to approve at echovrce.com/device (nevr-runtime 6.9.0+).", "NEVR_DISCORD_ID", "", false, false, []string{"nullable", "string", "regex:/^[0-9]{5,25}$/"}},
-		{"Server password", "Password of the EchoVRCE host account (optional). Only admins can see or change it. Leave empty: the console shows a sign-in code to approve at echovrce.com/device with the host account, and the server keeps the sign-in (nevr-runtime 6.9.0+).", "NEVR_PASSWORD", "", false, false, []string{"nullable", "string", "max:200"}},
-		{"Backend HTTP key", "http_key for the EchoVRCE backend. Empty uses the public key nevr-runtime embeds.", "NEVR_HTTP_KEY", "", false, false, []string{"nullable", "string", "max:200"}},
-		{"Regions", "Comma-separated regions this server offers itself for, e.g. euw. Empty uses the backend's default.", "NEVR_REGIONS", "", true, true, []string{"nullable", "string", "max:200", "regex:/^[A-Za-z0-9_,-]*$/"}},
-		{"Guilds", "Comma-separated guild IDs to host for. Empty hosts for every guild the account may host.", "NEVR_GUILDS", "", false, false, []string{"nullable", "string", "max:2000"}},
-		{"Tick rate", "Server tick rate in Hz (10-1000).", "NEVR_TICK_RATE", "120", true, false, []string{"required", "integer", "between:10,1000"}},
-		{"Empty server TTL", "Seconds an empty server waits before it returns to the lobby (0 = immediately).", "NEVR_EMPTY_TTL", "0", true, false, []string{"required", "integer", "between:0,86400"}},
-		{"nevr-runtime version", `"current" follows the node's current runtime (the nEVR channel's release); or pin a tag like v6.6.0 (the runtime then never updates itself).`, "NEVR_VERSION", "current", true, false, []string{"required", "string", "regex:/^(current)?(v[0-9]+\\.[0-9]+\\.[0-9]+[0-9A-Za-z.-]*)?$/"}},
-		{"nevr-runtime updater", `Who keeps nevr-runtime 6.18.0+ current: "nevr" (it updates itself to the channel's release) or "host" (evr-ptero does; the runtime's own update is off). Set by evr-ptero runtime updater.`, "EVR_RUNTIME_UPDATER", "host", true, false, []string{"required", "string", "in:nevr,host"}},
-		{"nEVR channel", `The nEVR channel the runtime follows (stable, beta, ...). Set by evr-ptero runtime channel.`, "NEVR_UPDATE_CHANNEL", "stable", true, false, []string{"required", "string", "regex:/^[a-z]+$/"}},
-		{"Publisher lock", "Game publisher lock; the EchoVRCE backend expects echovrce.", "NEVR_PUBLISHER_LOCK", "echovrce", false, false, []string{"required", "string", "max:50"}},
-		{"Game files", `"mount" uses the node's shared read-only files (/srv/echovr, set up by evr-ptero); "download" installs a private copy (about 5 GB) into this server.`, "GAME_SOURCE", "mount", false, false, []string{"required", "string", "in:mount,download"}},
-		{"Console output", `"default" hides the runtime's noisy diagnostics, "all" shows everything.`, "EVR_LOG", "default", true, true, []string{"required", "string", "in:default,all"}},
+		{"EchoVRCE Discord ID", "Only to sign in with a password: Discord user ID of the EchoVRCE account that hosts this server. Empty: the console shows a link to approve.", "EVR_DISCORD_ID", "", false, false, []string{"nullable", "string", "regex:/^[0-9]{17,20}$/"}},
+		{"EchoVRCE password", "Password of that EchoVRCE account, not Discord's. Only admins can see or change it. Empty: the console shows a link to approve.", "EVR_PASSWORD", "", false, false, []string{"nullable", "string", "max:200"}},
+		{"Server regions", "Comma-separated regions this server offers itself for, e.g. euw. Empty uses the backend's default.", "EVR_REGIONS", "", true, true, []string{"nullable", "string", "max:200", "regex:/^[A-Za-z0-9_,-]*$/"}},
+		{"Server guilds", "Comma-separated guild IDs to host for. Empty hosts for every guild the account may host.", "EVR_GUILDS", "", false, false, []string{"nullable", "string", "max:2000"}},
+		{"Server tick rate", "Frames a second the server runs (10-240).", "EVR_TICK_RATE", "120", true, false, []string{"required", "integer", "between:10,240"}},
+		{"Echo-RS version", `"current" follows the version evr-ptero installed on the node (without evr-ptero: the one in the image); or a release like v0.8.4 that is installed there.`, "EVR_VERSION", "current", true, false, []string{"required", "string", "regex:/^(current)?(v[0-9]+\\.[0-9]+\\.[0-9]+[0-9A-Za-z.-]*)?$/"}},
+		{"Out of matchmaking", "1 keeps the server out of public matchmaking: it only takes matches that ask for it.", "EVR_ALLOCATE_ONLY", "0", true, false, []string{"required", "string", "in:0,1"}},
+		{"Console output", `"default" shows what matters to a host, "all" shows every line Echo-RS logs.`, "EVR_LOG", "default", true, true, []string{"required", "string", "in:default,all"}},
 	}
 }
 
 // InstallScript runs in the installer container (our image, as root).
 const InstallScript = `#!/bin/bash
-# Echo VR (nevr-runtime) installer. With GAME_SOURCE=mount nothing is copied:
-# the node provides the game and runtime read-only at /opt/echovr.
-set -euo pipefail
-if [ "${GAME_SOURCE:-mount}" != "download" ]; then
-  echo "Game files come from the node's shared mount (/opt/echovr). Nothing to install."
-  exit 0
-fi
-evr-ptero files install --dir /mnt/server/echovr --runtime "${NEVR_VERSION:-current}" --channel "${NEVR_UPDATE_CHANNEL:-stable}"
+echo "Echo-RS is in the server image. Nothing to install."
 `
 
 const startup = "evr-supervisor"
 
-const description = "Echo VR dedicated server with nevr-runtime under Wine. Managed with evr-ptero " +
-	"(github.com/marshmallow-mia/pterodactyl_Echo_Server). Uses the node's shared game files by default; " +
-	"the game port must be forwarded 1:1 (same external and internal UDP port)."
+const description = "Echo VR dedicated server with Echo-RS (github.com/echo-vrce/Echo-RS). No game files are needed. " +
+	"Its console shows a link at the first start: approve it with your EchoVRCE host account. " +
+	"The game port must be forwarded 1:1 (same external and internal UDP port). Managed with evr-ptero " +
+	"(github.com/marshmallow-mia/pterodactyl_Echo_Server)."
 
 // PTDL renders the Pterodactyl egg (PTDL_v2 JSON).
 func PTDL(s Spec) ([]byte, error) {
@@ -98,7 +91,7 @@ func PTDL(s Spec) ([]byte, error) {
 		"author":        "echo@mia-hentschel.de",
 		"description":   description + " Generated by evr-ptero " + s.Version + ".",
 		"features":      nil,
-		"docker_images": map[string]string{"Echo VR nevr": s.Image},
+		"docker_images": map[string]string{"Echo VR": s.Image},
 		"file_denylist": []string{},
 		"startup":       startup,
 		"config": map[string]string{
@@ -139,9 +132,9 @@ func PLCN(s Spec) ([]byte, error) {
 		"author":           "echo@mia-hentschel.de",
 		"uuid":             UUID,
 		"description":      description + " Generated by evr-ptero " + s.Version + ".",
-		"tags":             []string{"echovr", "wine"},
+		"tags":             []string{"echovr"},
 		"features":         []string{},
-		"docker_images":    map[string]string{"Echo VR nevr": s.Image},
+		"docker_images":    map[string]string{"Echo VR": s.Image},
 		"file_denylist":    []string{},
 		"startup_commands": map[string]string{"Default": startup},
 		"config": map[string]any{

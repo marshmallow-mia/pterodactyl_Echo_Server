@@ -11,12 +11,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/instance"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/metrics"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/notify"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/status"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/update"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/updates"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/instance"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/metrics"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/notify"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/status"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/update"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/updates"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/core"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/pcfg"
 )
@@ -165,7 +165,7 @@ func (f fleet) Statuses(ctx context.Context) ([]status.Status, error) {
 
 var _ update.Followers = fleet{}
 
-// FollowsCurrent implements update.Followers: servers whose NEVR_VERSION is
+// FollowsCurrent implements update.Followers: servers whose EVR_VERSION is
 // the node's current runtime, as opposed to pinned to one of their own (such
 // a server is never the canary: undoing the canary's pin would drop its own).
 func (f fleet) FollowsCurrent(ctx context.Context) (map[string]bool, error) {

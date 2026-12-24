@@ -2,16 +2,19 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/nevr/config"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/auth"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/instance"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/egg"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/panel"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/pcfg"
@@ -19,20 +22,21 @@ import (
 
 // SetupOptions connect evr-ptero to a panel and prepare it for Echo VR.
 type SetupOptions struct {
-	URL        string
-	APIURL     string // where tools on this host reach the panel API (behind a proxy)
-	AppKey     string // empty with a local Pterodactyl panel: created automatically
-	ClientKey  string // admin account key (power, console; Pterodactyl 2 egg/mount API)
-	NodeID     int    // 0 picks this host's node (or the only node)
-	BindIP     string // node address for allocations; empty uses existing allocations
-	Alias      string // shown in the panel, usually the public IP
-	Ports      int    // allocations to make sure exist from 6792
-	GameSource string
-	DataDir    string
-	Image      string
-	OwnerID    int
-	SkipFiles  bool
-	Account    struct{ DiscordID, Password, HTTPKey string }
+	URL       string
+	APIURL    string // where tools on this host reach the panel API (behind a proxy)
+	AppKey    string // empty with a local Pterodactyl panel: created automatically
+	ClientKey string // admin account key (power, console; Pterodactyl 2 egg/mount API)
+	NodeID    int    // 0 picks this host's node (or the only node)
+	BindIP    string // node address for allocations; empty uses existing allocations
+	Alias     string // shown in the panel, usually the public IP
+	Ports     int    // allocations to make sure exist from 6792
+	DataDir   string
+	Image     string
+	OwnerID   int
+	SkipFiles bool
+	// Account is the EchoVRCE account the servers register with; empty keeps
+	// the stored one.
+	Account auth.Account
 }
 
 // WingsConfig is the part of Wings' config.yml evr-ptero reads.
@@ -58,7 +62,7 @@ func ReadWingsConfig() (WingsConfig, string, error) {
 	return wc, "", os.ErrNotExist
 }
 
-// Setup prepares the panel: API keys, node, shared files, egg, mounts and
+// Setup prepares the panel: API keys, node, Echo-RS, egg, mount and
 // allocations. Every step checks what already exists, so it can be re-run.
 func Setup(ctx context.Context, dir string, o SetupOptions, say func(step, detail string)) (*App, error) {
 	if say == nil {
@@ -83,7 +87,6 @@ func Setup(ctx context.Context, dir string, o SetupOptions, say func(step, detai
 	}
 	set(&cfg.DataDir, o.DataDir)
 	set(&cfg.Image, o.Image)
-	set(&cfg.GameSource, o.GameSource)
 	set(&cfg.Panel.BindIP, o.BindIP)
 	set(&cfg.Panel.Alias, o.Alias)
 	if o.AppKey != "" {
@@ -92,14 +95,11 @@ func Setup(ctx context.Context, dir string, o SetupOptions, say func(step, detai
 	if o.ClientKey != "" {
 		sec[pcfg.SecretClientKey] = o.ClientKey
 	}
-	if o.Account.DiscordID != "" {
-		sec[config.EnvDiscordID] = o.Account.DiscordID
-		if o.Account.Password != "" {
-			sec[config.EnvPassword] = o.Account.Password
+	if o.Account != (auth.Account{}) {
+		if err := o.Account.Validate(); err != nil {
+			return nil, err
 		}
-		if o.Account.HTTPKey != "" {
-			sec[config.EnvHTTPKey] = o.Account.HTTPKey
-		}
+		sec.SetAccount(o.Account)
 	}
 
 	// Panel URL and keys.
@@ -218,36 +218,29 @@ func Setup(ctx context.Context, dir string, o SetupOptions, say func(step, detai
 		}
 	}
 
-	// Shared files.
-	if cfg.GameSource == "mount" && !o.SkipFiles {
-		runtime := ""
-		if cfg.Runtime.Channel == "pinned" {
-			runtime = cfg.Runtime.Pinned
-		}
-		if err := InstallFiles(ctx, cfg.DataDir, runtime, cfg.Runtime.Channel, "", say); err != nil {
+	// Echo-RS on the node.
+	if !o.SkipFiles {
+		if err := a.EnsureRuntime(ctx, say); err != nil {
 			return a, err
 		}
 	}
 
-	// Egg.
+	// Egg. Importing it drops the variables of 2.x's egg, and with them the
+	// servers' regions and guilds, so those are written down first.
+	if err := a.keepOldSettings(ctx); err != nil {
+		return a, err
+	}
 	if err := a.syncEgg(ctx, say); err != nil {
 		return a, err
 	}
-	if err := a.syncServerImages(ctx, say); err != nil {
-		return a, err
-	}
-	// Servers from before runtime.updater get who updates and the channel;
-	// they take it (and the image) at their next start.
-	if err := a.ApplyRuntimePolicy(ctx, false, func(s string) { say("Runtime", s) }); err != nil {
+	if err := a.syncServers(ctx, say); err != nil {
 		return a, err
 	}
 	a.syncPlugin(ctx, say)
 
-	// Mounts.
-	if cfg.GameSource == "mount" {
-		if err := a.syncMounts(ctx, node, say); err != nil {
-			return a, err
-		}
+	// Mount.
+	if err := a.syncMount(ctx, node, say); err != nil {
+		return a, err
 	}
 
 	// Allocations.
@@ -288,7 +281,7 @@ func (a *App) syncEgg(ctx context.Context, say func(string, string)) error {
 		return err
 	}
 	if l := a.Local(); l != nil && a.Cfg.Panel.Kind == panel.Pterodactyl1 {
-		id, err := l.ImportEgg(ctx, a.Cfg.Panel.Nest, egg.Name, data)
+		id, err := l.ImportEgg(ctx, a.Cfg.Panel.Nest, egg.Names, data)
 		if err != nil {
 			return fmt.Errorf("importing the egg: %w", err)
 		}
@@ -296,7 +289,7 @@ func (a *App) syncEgg(ctx context.Context, say func(string, string)) error {
 		say("Egg", fmt.Sprintf("%q is egg #%d in nest %q", egg.Name, id, a.Cfg.Panel.Nest))
 		return nil
 	}
-	existing, found, err := p.FindEgg(ctx, egg.Name)
+	existing, found, err := p.FindEgg(ctx, egg.Names...)
 	if err != nil {
 		return err
 	}
@@ -307,6 +300,10 @@ func (a *App) syncEgg(ctx context.Context, say func(string, string)) error {
 	imported, err := p.ImportEgg(ctx, data, upd)
 	if err != nil {
 		if found {
+			if kept, kerr := a.oldSettings(); kerr != nil || len(kept) > 0 {
+				// Moving 2.x's servers now would empty them: the old egg has none of the new variables.
+				return fmt.Errorf("the panel did not take the new egg, so the servers stay as they are: %w\nImport egg/%s over egg #%d in the panel, then run setup again: the servers' settings are kept", err, eggFile(format), existing.ID)
+			}
 			a.Cfg.Panel.EggID = existing.ID
 			say("Egg", fmt.Sprintf("could not update egg #%d automatically (%v); re-import egg/%s by hand", existing.ID, err, eggFile(format)))
 			return nil
@@ -326,76 +323,175 @@ func (a *App) syncEgg(ctx context.Context, say func(string, string)) error {
 	return nil
 }
 
-// syncServerImages moves servers that run an older image of ours to the
-// configured one, e.g. after evr-ptero was updated. It takes effect at their
-// next restart; servers with another image are left alone.
-func (a *App) syncServerImages(ctx context.Context, say func(string, string)) error {
+// oldSettingsFile keeps the settings of 2.x servers while their egg changes.
+// Only root can read it: it can hold a server's password.
+const oldSettingsFile = "servers-2.x.json"
+
+// oldServer is what a server of 2.x keeps.
+type oldServer struct {
+	Settings instance.Settings
+	Account  auth.Account
+}
+
+// keepOldSettings writes down the settings of the servers that still have the
+// variables of 2.x's egg. syncServers gives them back, also when setup stopped
+// in between and runs again.
+func (a *App) keepOldSettings(ctx context.Context) error {
+	if a.Cfg.Panel.EggID == 0 {
+		return nil
+	}
 	all, err := a.Panel().Servers(ctx)
 	if err != nil {
 		return err
 	}
-	n := 0
+	kept, err := a.oldSettings()
+	if err != nil {
+		return err
+	}
+	n := len(kept)
 	for _, s := range all {
-		img := s.Container.Image
-		if s.Egg != a.Cfg.Panel.EggID || img == a.Cfg.Image || !strings.HasPrefix(img, pcfg.ImageRepo+":") {
+		env := s.Env()
+		_, old := env["NEVR_TICK_RATE"]
+		_, now := env["EVR_TICK_RATE"]
+		if _, have := kept[s.UUID]; s.Egg == a.Cfg.Panel.EggID && old && !now && !have {
+			kept[s.UUID] = oldServer{SettingsFromEnv(env), accountFromEnv(env)}
+		}
+	}
+	if len(kept) == n {
+		return nil
+	}
+	b, err := json.MarshalIndent(kept, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(a.Dir, 0o755); err != nil {
+		return err
+	}
+	tmp := filepath.Join(a.Dir, "."+oldSettingsFile)
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(a.Dir, oldSettingsFile))
+}
+
+func (a *App) oldSettings() (map[string]oldServer, error) {
+	kept := map[string]oldServer{}
+	b, err := os.ReadFile(filepath.Join(a.Dir, oldSettingsFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return kept, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return kept, json.Unmarshal(b, &kept)
+}
+
+// syncServers gives servers of 2.x their settings back on the new egg and
+// moves servers on an older image of ours to the configured one, e.g. after
+// evr-ptero was updated. Both take effect at a server's next restart. Servers
+// with another image keep it.
+func (a *App) syncServers(ctx context.Context, say func(string, string)) error {
+	kept, err := a.oldSettings()
+	if err != nil {
+		return err
+	}
+	all, err := a.Panel().Servers(ctx)
+	if err != nil {
+		return err
+	}
+	moved := 0
+	for _, s := range all {
+		if s.Egg != a.Cfg.Panel.EggID {
 			continue
 		}
-		env := s.Env()
-		newEnv := a.Env(SettingsFromEnv(env), orStr(env["GAME_SOURCE"], a.Cfg.GameSource))
-		if err := a.Panel().UpdateStartup(ctx, s, a.Cfg.Panel.EggID, a.Cfg.Image, Startup(s), newEnv, true); err != nil {
-			return fmt.Errorf("moving %s to %s: %w", s.Name, a.Cfg.Image, err)
+		img := s.Container.Image
+		if strings.HasPrefix(img, pcfg.ImageRepo+":") {
+			img = a.Cfg.Image
 		}
-		n++
+		was, old := kept[s.UUID]
+		if !old {
+			if img == s.Container.Image {
+				continue
+			}
+			was = oldServer{SettingsFromEnv(s.Env()), accountFromEnv(s.Env())}
+		}
+		if err := a.Panel().UpdateStartup(ctx, s, a.Cfg.Panel.EggID, img, Startup(s), a.Env(was.Settings, was.Account), true); err != nil {
+			return fmt.Errorf("moving %s to %s: %w", s.Name, img, err)
+		}
+		moved++
 	}
-	if n > 0 {
-		say("Image", fmt.Sprintf("%d server(s) moved to %s; it is used from their next restart", n, a.Cfg.Image))
+	if moved > 0 {
+		say("Servers", fmt.Sprintf("%d server(s) moved to %s; it is used from their next restart", moved, a.Cfg.Image))
+	}
+	if err := os.Remove(filepath.Join(a.Dir, oldSettingsFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return nil
 }
 
 func eggFile(format string) string {
 	if format == "plcn" {
-		return "egg-echovr-nevr.yaml"
+		return "egg-echovr.yaml"
 	}
-	return "egg-echovr-nevr.json"
+	return "egg-echovr.json"
 }
 
-// syncMounts creates the two read-only mounts for the shared files.
-func (a *App) syncMounts(ctx context.Context, node panel.Node, say func(string, string)) error {
-	mounts := []struct{ name, src, dst string }{
-		{pcfg.MountGame, a.Cfg.GameDir(), "/opt/echovr/game"},
-		{pcfg.MountNevr, a.Cfg.NevrDir(), "/opt/echovr/nevr"},
-	}
-	var ids []int
-	for _, m := range mounts {
-		var id int
-		if l := a.Local(); l != nil && a.Cfg.Panel.Kind == panel.Pterodactyl1 {
-			var err error
-			if id, err = l.EnsureMount(ctx, m.name, m.src, m.dst, []int{a.Cfg.Panel.EggID}, []int{node.ID}); err != nil {
-				return fmt.Errorf("mount %s: %w", m.name, err)
-			}
-		} else {
-			mt, err := a.Panel().EnsureMount(ctx, m.name, m.src, m.dst, []int{a.Cfg.Panel.EggID}, []int{node.ID})
-			if err != nil {
-				return fmt.Errorf("mount %s: %w\nCreate it in the panel (source %s, target %s, read-only), attach it to the egg and node, then run setup again", m.name, err, m.src, m.dst)
-			}
-			id = mt.ID
+// syncMount creates the read-only mount with the node's Echo-RS versions,
+// attaches it to the servers and removes the two mounts of 2.x.
+func (a *App) syncMount(ctx context.Context, node panel.Node, say func(string, string)) error {
+	const target = "/opt/echovr/echo-rs"
+	name, src := pcfg.MountEchoRS, a.Cfg.StoreDir()
+	l := a.Local()
+	var id int
+	if l != nil && a.Cfg.Panel.Kind == panel.Pterodactyl1 {
+		var err error
+		if id, err = l.EnsureMount(ctx, name, src, target, []int{a.Cfg.Panel.EggID}, []int{node.ID}); err != nil {
+			return fmt.Errorf("mount %s: %w", name, err)
 		}
-		ids = append(ids, id)
-		say("Mount", fmt.Sprintf("%s: %s → %s (read-only)", m.name, m.src, m.dst))
+	} else {
+		mt, err := a.Panel().EnsureMount(ctx, name, src, target, []int{a.Cfg.Panel.EggID}, []int{node.ID})
+		if err != nil {
+			return fmt.Errorf("mount %s: %w\nCreate it in the panel (source %s, target %s, read-only), attach it to the egg and node, then run setup again", name, err, src, target)
+		}
+		id = mt.ID
 	}
-	a.Cfg.Panel.MountIDs = ids
-	paths := []string{a.Cfg.GameDir(), a.Cfg.NevrDir()}
-	changed, file, err := EnsureAllowedMounts(paths)
+	a.Cfg.Panel.MountIDs = []int{id}
+	say("Mount", fmt.Sprintf("%s: %s → %s (read-only)", name, src, target))
+	// Allowed before it is attached: Wings refuses to start a server whose
+	// mount isn't.
+	changed, file, err := EnsureAllowedMounts([]string{src})
 	switch {
 	case err != nil && file == "":
-		say("Mount", "Wings is not on this host: add "+strings.Join(paths, " and ")+" to allowed_mounts in its config.yml and restart it")
+		say("Mount", "Wings is not on this host: add "+src+" to allowed_mounts in its config.yml and restart it")
 	case err != nil:
 		return fmt.Errorf("updating %s: %w", file, err)
 	case changed:
-		say("Mount", "added the shared paths to allowed_mounts in "+file+" and restarted Wings (running servers keep running)")
+		say("Mount", "added "+src+" to allowed_mounts in "+file+" and restarted Wings (running servers keep running)")
 	default:
-		say("Mount", "Wings already allows the shared paths")
+		say("Mount", "Wings already allows it")
+	}
+
+	all, err := a.Panel().Servers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, s := range all {
+		if s.Egg != a.Cfg.Panel.EggID || (s.Node != 0 && s.Node != node.ID) {
+			continue
+		}
+		if err := a.attachMount(ctx, s); err != nil {
+			say("Mount", fmt.Sprintf("%s: not attached (%v); the server runs the Echo-RS version in its image", s.Name, err))
+		}
+	}
+	// The mounts of 2.x would keep servers from starting once somebody deletes
+	// the old folders. The folders themselves stay.
+	if l != nil {
+		_, gone, err := l.RemoveLegacy(ctx, nil, []string{filepath.Join(a.Cfg.DataDir, "game"), filepath.Join(a.Cfg.DataDir, "nevr")})
+		if err != nil {
+			say("Mount", fmt.Sprintf("the old mounts %s and %s could not be removed: %v", pcfg.OldMountGame, pcfg.OldMountNevr, err))
+		}
+		for _, m := range gone {
+			say("Mount", "removed the old mount "+m+" from the panel (its files stay on the node)")
+		}
 	}
 	return nil
 }

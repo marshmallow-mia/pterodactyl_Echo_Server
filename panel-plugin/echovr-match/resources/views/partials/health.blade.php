@@ -31,25 +31,10 @@
                 <dd>{{ $st['runtime_version'] ?? '—' }} · {{ $st['public_ip'] ?? '' }}:{{ $st['port'] ?? '' }}</dd>
             </div>
             <div>
-                <dt style="font-size:.75rem;opacity:.6">{{ trans('echovr-match::match.health.telemetry') }}</dt>
-                <dd>
-                    @if (($st['telemetry'] ?? '') === 'on')
-                        <x-filament::badge :color="!empty($st['telemetry_connected']) ? 'success' : 'warning'">
-                            {{ trans(!empty($st['telemetry_connected']) ? 'echovr-match::match.health.connected' : 'echovr-match::match.health.disconnected') }}
-                        </x-filament::badge>
-                    @else
-                        {{ trans('echovr-match::match.api.off') }}
-                    @endif
-                </dd>
-            </div>
-            <div>
                 <dt style="font-size:.75rem;opacity:.6">{{ trans('echovr-match::match.health.counters') }}</dt>
                 <dd>
                     {{ trans('echovr-match::match.health.sessions', ['n' => $st['sessions_total'] ?? 0]) }}
                     · {{ trans('echovr-match::match.health.restarts', ['n' => $st['restarts'] ?? 0]) }}
-                    @if (!empty($st['crash_recoveries']))
-                        · <span style="color:#ef4444">{{ trans('echovr-match::match.health.crashes', ['n' => $st['crash_recoveries']]) }}</span>
-                    @endif
                 </dd>
             </div>
         </dl>

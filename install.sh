@@ -2,7 +2,7 @@
 # Installs evr-ptero from GitHub releases and starts the setup.
 #   curl -fsSL https://raw.githubusercontent.com/marshmallow-mia/pterodactyl_Echo_Server/main/install.sh | sudo sh
 # Installs the newest release (a pre-release while there is no stable one).
-# Set EVR_VERSION=v2.0.0 to pick a version, EVR_NO_INIT=1 to only install.
+# Set EVR_VERSION=v3.0.0 to pick a version, EVR_NO_INIT=1 to only install.
 set -eu
 repo="marshmallow-mia/pterodactyl_Echo_Server"
 version="${EVR_VERSION:-}"
@@ -46,15 +46,6 @@ echo "Installed /usr/local/bin/evr-ptero ($(/usr/local/bin/evr-ptero --version))
 if [ ! -f /var/www/pterodactyl/artisan ] && [ ! -f /var/www/pelican/artisan ]; then
   echo 'No panel on this host yet: "evr-ptero init" can install Pterodactyl or Pelican with Wings,'
   echo 'or connect to a panel elsewhere.'
-fi
-if ! command -v rsync >/dev/null 2>&1; then
-  # The game files are downloaded with rsync.
-  if command -v apt-get >/dev/null 2>&1; then
-    echo "Installing rsync…"
-    apt-get install -y -qq rsync >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq rsync >/dev/null; }
-  else
-    echo "Install rsync to download the game files."
-  fi
 fi
 if [ -z "${EVR_NO_INIT:-}" ] && [ -t 1 ] && [ -r /dev/tty ]; then
   exec /usr/local/bin/evr-ptero init < /dev/tty

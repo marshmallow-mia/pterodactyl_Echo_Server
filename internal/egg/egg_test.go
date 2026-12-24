@@ -3,6 +3,7 @@ package egg
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,25 +72,24 @@ func TestRenderFormats(t *testing.T) {
 	}
 }
 
-// Without a password the servers sign in by their console code (nevr-runtime
-// v6.9.0+), so neither the password nor the Discord ID may be required.
-func TestAccountVariablesAreOptional(t *testing.T) {
-	seen := 0
+// Importing the egg over 2.x's must find it: panels match by UUID or name.
+// Only admins see the account.
+func TestReplacesTheOldEgg(t *testing.T) {
+	// Pelican refuses an egg with a variable that has another one's name, even
+	// one the import removes: none of 2.x's names can come back on a new variable.
+	old := []string{"Discord ID", "Server password", "Backend HTTP key", "Regions", "Guilds", "Tick rate", "Empty server TTL",
+		"nevr-runtime version", "nevr-runtime updater", "nEVR channel", "Publisher lock", "Game files"}
 	for _, v := range Variables() {
-		if v.Env != "NEVR_DISCORD_ID" && v.Env != "NEVR_PASSWORD" {
-			continue
-		}
-		seen++
-		for _, r := range v.Rules {
-			if r == "required" {
-				t.Errorf("%s is required", v.Env)
-			}
-		}
-		if !strings.Contains(v.Rules[0], "nullable") || !strings.Contains(v.Description, "sign-in code") {
-			t.Errorf("%s: rules %v, description %q", v.Env, v.Rules, v.Description)
+		if slices.Contains(old, v.Name) {
+			t.Errorf("%s is called %q like a variable of 2.x's egg", v.Env, v.Name)
 		}
 	}
-	if seen != 2 {
-		t.Fatalf("found %d account variables", seen)
+	if len(Names) != 2 || Names[0] != Name || Names[1] != "Echo VR (nevr-runtime)" {
+		t.Errorf("names %v", Names)
+	}
+	for _, v := range Variables() {
+		if !strings.HasPrefix(v.Env, "EVR_") || (v.Env == "EVR_PASSWORD" || v.Env == "EVR_DISCORD_ID") && (v.Viewable || v.Editable) {
+			t.Errorf("variable %s", v.Env)
+		}
 	}
 }

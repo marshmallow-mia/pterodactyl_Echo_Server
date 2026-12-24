@@ -17,8 +17,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/ghrel"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/nevr"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/echors"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/ghrel"
 )
 
 // BackupDir keeps the panel backups taken before upgrades.
@@ -78,7 +78,7 @@ func DetectInstalled() (Installed, error) {
 			in.Product, in.Channel = "pterodactyl", "stable"
 			if strings.Contains(in.Dir, "pelican") {
 				in.Product = "pelican"
-			} else if v, err := nevr.ParseVersion(in.Panel); err == nil && v.Major >= 2 {
+			} else if v, err := echors.ParseVersion(in.Panel); err == nil && v.Major >= 2 {
 				in.Channel = "beta"
 			}
 		}
@@ -113,7 +113,7 @@ func (in Installed) InChannel(r ghrel.Release, channel string) bool {
 	if channel == "beta" {
 		return r.Version.Major >= 2
 	}
-	cur, err := nevr.ParseVersion(in.Panel)
+	cur, err := echors.ParseVersion(in.Panel)
 	return !r.Prerelease && (err != nil || r.Version.Major == cur.Major)
 }
 
@@ -136,7 +136,7 @@ func newerReleases(ctx context.Context, c *ghrel.Client, repo, installed string,
 	if err != nil {
 		return nil, err
 	}
-	cur, curErr := nevr.ParseVersion(installed)
+	cur, curErr := echors.ParseVersion(installed)
 	var out []ghrel.Release
 	for _, r := range all {
 		if keep(r) && (curErr != nil || !r.Version.Less(cur)) {

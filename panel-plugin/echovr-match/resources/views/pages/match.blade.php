@@ -8,7 +8,6 @@
     $head = $cell . ';font-size:.75rem;font-weight:600;opacity:.7;text-align:left';
 @endphp
 <x-filament-panels::page>
-    @include('echovr-match::partials.live-map-script')
     <div wire:poll.{{ $poll }} style="display:flex;flex-direction:column;gap:1.5rem">
         <x-filament::section>
             <div style="display:flex;flex-wrap:wrap;gap:1rem 2rem;align-items:center;justify-content:space-between">
@@ -19,11 +18,6 @@
                         @else
                             <x-filament::badge :color="$stateColor">{{ $stateLabel }}</x-filament::badge>
                         @endif
-                        <x-filament::badge :color="$apiOn ? 'gray' : 'warning'" icon="tabler-chart-bar">
-                            {{ trans('echovr-match::match.api.label') }}: {{ trans($apiOn ? 'echovr-match::match.api.on' : 'echovr-match::match.api.off') }}
-                        </x-filament::badge>
-                        @if (!empty($m['private'])) <x-filament::badge color="gray">private</x-filament::badge> @endif
-                        @if (!empty($m['tournament'])) <x-filament::badge color="gray">tournament</x-filament::badge> @endif
                     </div>
                     <div style="font-size:1.5rem;font-weight:700">{{ $m ? Format::title($m) : trans('echovr-match::match.no_match') }}</div>
                     @if ($m)
@@ -45,74 +39,24 @@
 
         @if ($m && isset($m['blue'], $m['orange']))
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,28rem),1fr));gap:1.5rem">
-                @include('echovr-match::partials.team', ['side' => 'blue', 'team' => $m['blue'], 'percent' => $m['percent'] ?? false])
-                @include('echovr-match::partials.team', ['side' => 'orange', 'team' => $m['orange'], 'percent' => $m['percent'] ?? false])
+                @include('echovr-match::partials.team', ['side' => 'blue', 'team' => $m['blue'], 'scored' => $m['scored'] ?? false])
+                @include('echovr-match::partials.team', ['side' => 'orange', 'team' => $m['orange'], 'scored' => $m['scored'] ?? false])
             </div>
         @endif
 
-        @if ($m && $active)
-            @include('echovr-match::partials.map', ['m' => $m, 'live' => $live ?? null])
-        @endif
-
-        @if ($m && (!empty($m['last_goal']) || !empty($m['spectators']) || !empty($m['payload']) || !in_array($m['rules_changed_by'] ?? '', ['', '[INVALID]'], true)))
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1.5rem">
-                @if (!empty($m['last_goal']))
-                    @php $g = $m['last_goal']; @endphp
-                    <x-filament::section :heading="trans('echovr-match::match.last_goal')">
-                        <div style="font-weight:600;color:{{ Format::teamColor($g['team'] ?? null) }}">
-                            {{ $g['scorer'] ?: trans('echovr-match::match.' . ($g['team'] ?? 'blue')) }} · {{ $g['points'] ?? 0 }}
-                        </div>
-                        <div style="font-size:.875rem;opacity:.8">
-                            {{ collect([
-                                $g['type'] ?? '',
-                                ($g['speed'] ?? 0) > 0 ? number_format($g['speed'], 1) . ' m/s' : '',
-                                ($g['distance'] ?? 0) > 0 ? number_format($g['distance'], 1) . ' m' : '',
-                                !empty($g['assist']) ? 'assist ' . $g['assist'] : '',
-                            ])->filter()->join(' · ') }}
-                        </div>
-                    </x-filament::section>
-                @endif
-                @if (!in_array($m['rules_changed_by'] ?? '', ['', '[INVALID]'], true))
-                    <x-filament::section :heading="trans('echovr-match::match.rules')">
-                        <div style="font-size:.875rem">{{ trans('echovr-match::match.rules_changed_by', ['name' => $m['rules_changed_by']]) }}</div>
-                    </x-filament::section>
-                @endif
-                @if (!empty($m['payload']))
-                    @php $pl = $m['payload']; @endphp
-                    <x-filament::section heading="Payload">
-                        <div style="font-size:.875rem">
-                            checkpoint {{ $pl['checkpoint'] ?? 0 }} · {{ number_format($pl['distance'] ?? 0, 1) }} m
-                            · speed {{ number_format($pl['speed'] ?? 0, 2) }} · defenders {{ $pl['defenders'] ?? 0 }}
-                        </div>
-                    </x-filament::section>
-                @endif
-                @if (!empty($m['spectators']))
-                    <x-filament::section :heading="trans($lobby ? 'echovr-match::match.in_lobby' : 'echovr-match::match.spectators')">
-                        <div style="font-size:.875rem">{{ collect($m['spectators'])->pluck('name')->join(', ') }}</div>
-                    </x-filament::section>
-                @endif
-            </div>
-        @endif
+        @foreach (['lobby' => 'in_lobby', 'spectators' => 'spectators'] as $key => $title)
+            @if (!empty($m[$key]))
+                <x-filament::section :heading="trans('echovr-match::match.' . $title)">
+                    <div style="font-size:.875rem">{{ collect($m[$key])->pluck('name')->join(', ') }}</div>
+                </x-filament::section>
+            @endif
+        @endforeach
 
         @if (!empty($m['events']))
             <x-filament::section :heading="trans('echovr-match::match.events')" collapsible>
                 <ul style="display:flex;flex-direction:column;gap:.25rem;font-size:.875rem">
                     @foreach ($m['events'] as $e)
                         <li style="display:flex;gap:.75rem" wire:key="ev-{{ $loop->index }}-{{ $e['at'] }}">
-                            <span style="opacity:.6;font-variant-numeric:tabular-nums;min-width:4.5rem">{{ Format::time($e['at'] ?? null) }}</span>
-                            <span style="opacity:.6;font-variant-numeric:tabular-nums;min-width:5rem">{{ $e['clock'] ?? '' }}</span>
-                            <span style="color:{{ Format::teamColor($e['team'] ?? null) }};{{ ($e['type'] ?? '') === 'phase' ? 'opacity:.75;font-style:italic' : '' }}">{{ $e['text'] }}</span>
-                        </li>
-                    @endforeach
-                </ul>
-            </x-filament::section>
-        @endif
-
-        @if (!empty($m['plays']))
-            <x-filament::section :heading="trans('echovr-match::match.plays')" :description="trans('echovr-match::match.plays_note')" collapsible>
-                <ul style="display:flex;flex-direction:column;gap:.25rem;font-size:.875rem;max-height:18rem;overflow-y:auto">
-                    @foreach ($m['plays'] as $e)
-                        <li style="display:flex;gap:.75rem" wire:key="play-{{ $loop->index }}-{{ $e['at'] }}">
                             <span style="opacity:.6;font-variant-numeric:tabular-nums;min-width:4.5rem">{{ Format::time($e['at'] ?? null) }}</span>
                             <span style="opacity:.6;font-variant-numeric:tabular-nums;min-width:5rem">{{ $e['clock'] ?? '' }}</span>
                             <span style="color:{{ Format::teamColor($e['team'] ?? null) }}">{{ $e['text'] }}</span>
@@ -147,13 +91,10 @@
                                     <td style="{{ $cell }}">{{ Format::title($h) }}</td>
                                     <td style="{{ $cell }}">{{ Format::duration((int) ($h['duration_s'] ?? 0)) }}</td>
                                     <td style="{{ $cell }}">
-                                        @if (($h['source'] ?? '') === 'session_api')
-                                            @php $hr = $h['rounds'] ?? null; @endphp
-                                            <span style="color:{{ Format::BLUE }}">{{ Format::points($h['blue_points'] ?? 0, $h['percent'] ?? false) }}</span> :
-                                            <span style="color:{{ Format::ORANGE }}">{{ Format::points($h['orange_points'] ?? 0, $h['percent'] ?? false) }}</span>
-                                            @if ($hr && (($h['percent'] ?? false) || ($hr['total'] ?? 0) > 1) && (($hr['blue'] ?? 0) + ($hr['orange'] ?? 0)) > 0)
-                                                <span style="opacity:.7">· {{ trans('echovr-match::match.round_wins') }} {{ $hr['blue'] }}–{{ $hr['orange'] }}</span>
-                                            @endif
+                                        {{-- 2.x wrote "source" instead of "scored" --}}
+                                        @if (!empty($h['scored']) || ($h['source'] ?? '') === 'session_api')
+                                            <span style="color:{{ Format::BLUE }}">{{ Format::points($h['blue_points'] ?? 0) }}</span> :
+                                            <span style="color:{{ Format::ORANGE }}">{{ Format::points($h['orange_points'] ?? 0) }}</span>
                                         @else
                                             —
                                         @endif

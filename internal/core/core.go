@@ -3,7 +3,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -14,15 +13,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/game"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/instance"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/nevr"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/nevr/auth"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/nevr/config"
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/status"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/auth"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/echors"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/instance"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/status"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/update"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/egg"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/panel"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/pcfg"
@@ -75,187 +72,32 @@ func (a *App) Panel() *panel.Client {
 // Local returns the on-host panel helper, if the panel runs here.
 func (a *App) Local() *panel.Local { return a.local }
 
-// Store is the node's shared runtime store.
-func (a *App) Store() nevr.Store { return nevr.Store{Dir: a.Cfg.NevrDir()} }
+// Store is the node's Echo-RS versions.
+func (a *App) Store() echors.Store { return echors.Store{Dir: a.Cfg.StoreDir()} }
 
-// Auth is a backend client for the configured account.
-func (a *App) Auth() *auth.Client {
-	uri := a.Cfg.Defaults.HTTPURI
-	if uri == "" {
-		uri = config.DefaultHTTPURI
+// EnsureRuntime installs the Echo-RS release the policy names, if the node has
+// none yet.
+func (a *App) EnsureRuntime(ctx context.Context, say func(step, detail string)) error {
+	st := a.Store()
+	if err := os.MkdirAll(st.Dir, 0o755); err != nil {
+		return err
 	}
-	return &auth.Client{HTTPURI: uri, HTTPKey: a.Secrets[config.EnvHTTPKey]}
-}
-
-// Login checks the EchoVRCE account.
-func (a *App) Login(ctx context.Context) (auth.Session, error) {
-	if a.Secrets[config.EnvPassword] == "" {
-		if a.DeviceLinked() {
-			return a.refreshDevice(ctx) // also fills in a missing Discord ID
-		}
-		return auth.Session{}, ErrSignInByCode
+	if cur := st.Current(); cur != "" {
+		say("Echo-RS", cur+" already installed")
+		return chmodShared(st.Dir)
 	}
-	if m := a.Secrets.Missing(); len(m) > 0 {
-		return auth.Session{}, fmt.Errorf("%w (%v missing)", ErrNoAccount, m)
-	}
-	return a.Auth().Login(ctx, a.Secrets[config.EnvDiscordID], a.Secrets[config.EnvPassword])
-}
-
-func (a *App) devicePath() string { return filepath.Join(a.Dir, pcfg.DeviceFile) }
-
-// ResetPasswordNote is shown before a device link starts.
-const ResetPasswordNote = "Device sign-in needs an EchoVRCE account without a password. If you ever set one for hosting, run /reset-password in the Echo VR Lounge Discord first."
-
-// DeviceLinked reports whether a device link is stored.
-func (a *App) DeviceLinked() bool {
-	_, err := os.Stat(a.devicePath())
-	return err == nil
-}
-
-// LinkDevice runs the echovrce.com/device flow and stores the refresh token.
-func (a *App) LinkDevice(ctx context.Context, show func(url, code string, expires time.Time)) (auth.Session, error) {
-	if !DeviceLinkEnabled() {
-		return auth.Session{}, ErrDeviceLinkOff
-	}
-	c := a.Auth()
-	code, err := c.RequestDevice(ctx)
-	if err != nil {
-		return auth.Session{}, err
-	}
-	show(code.URL(), code.Code, code.Expires)
-	wctx, cancel := context.WithDeadline(ctx, code.Expires)
-	defer cancel()
-	linked, err := c.WaitDevice(wctx, code, 0)
-	if err != nil {
-		return auth.Session{}, err
-	}
-	if err := auth.WriteCredentials(a.devicePath(), linked); err != nil {
-		return auth.Session{}, err
-	}
-	return linked.Session, a.fillDiscordID(ctx, linked.Session)
-}
-
-// fillDiscordID stores the account's Discord ID from the backend when it is
-// not configured yet, so a device link is all an operator has to do.
-func (a *App) fillDiscordID(ctx context.Context, s auth.Session) error {
-	if a.Secrets[config.EnvDiscordID] != "" {
-		return nil
-	}
-	id, err := a.Auth().DiscordID(ctx, s)
-	if err != nil {
-		return fmt.Errorf("looking up the Discord ID: %w", err)
-	}
-	a.Secrets[config.EnvDiscordID] = id
-	return a.Secrets.Save(a.Dir)
-}
-
-// refreshDevice signs in with the stored device link and saves the rotated token.
-func (a *App) refreshDevice(ctx context.Context) (auth.Session, error) {
-	b, err := os.ReadFile(a.devicePath())
-	if err != nil {
-		return auth.Session{}, fmt.Errorf("%w: %v", ErrNoAccount, err)
-	}
-	var cred struct {
-		RefreshToken string `json:"refresh_token"`
-	}
-	if err := json.Unmarshal(b, &cred); err != nil || cred.RefreshToken == "" {
-		return auth.Session{}, fmt.Errorf("%s is not a device link", a.devicePath())
-	}
-	linked, err := a.Auth().Refresh(ctx, cred.RefreshToken)
-	if err != nil {
-		return auth.Session{}, err
-	}
-	if err := auth.WriteCredentials(a.devicePath(), linked); err != nil {
-		return auth.Session{}, err
-	}
-	return linked.Session, a.fillDiscordID(ctx, linked.Session)
-}
-
-// installDeviceLink copies the device link into a server's volume, where the
-// runtime looks for it (_local/.credentials.json; for nevr-runtime 6.x the
-// supervisor copies it into the nEVR root). Needs Wings on this host.
-func (a *App) installDeviceLink(s panel.Server) error {
-	if !a.DeviceLinked() {
-		return nil
-	}
-	vol := filepath.Join(a.Cfg.Panel.WingsData, s.UUID)
-	fi, err := os.Stat(vol)
-	if err != nil {
-		return fmt.Errorf("server volume %s not found (Wings must run on this host to copy the device link): %w", vol, err)
-	}
-	b, err := os.ReadFile(a.devicePath())
+	rel, err := (&update.Updater{}).Target(ctx, a.Policy())
 	if err != nil {
 		return err
 	}
-	dst := filepath.Join(vol, "root", "_local", ".credentials.json")
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	say("Echo-RS", "installing "+rel.Tag)
+	if _, err := st.Install(ctx, rel); err != nil {
 		return err
 	}
-	if err := os.WriteFile(dst, b, 0o600); err != nil {
+	if err := st.Use(rel.Tag); err != nil {
 		return err
 	}
-	// nevr-runtime 6.x reads the sign-in from the nEVR root, where the
-	// supervisor copies _local's only when the root has none: drop the root's
-	// old one so the new link reaches it.
-	if err := os.Remove(rootCredentials(vol)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		for _, p := range []string{filepath.Join(vol, "root"), filepath.Join(vol, "root", "_local"), dst} {
-			_ = os.Chown(p, int(st.Uid), int(st.Gid))
-		}
-	}
-	return nil
-}
-
-// InstallFiles puts the game and the runtime into dir (dir/game, dir/nevr).
-// The node uses it for the shared mount; the egg's install script uses it for
-// servers with GAME_SOURCE=download. runtime is a tag or "current" (the
-// release nEVR's channel names).
-func InstallFiles(ctx context.Context, dir, runtime, channel, mirror string, progress func(step, detail string)) error {
-	say := func(s, d string) {
-		if progress != nil {
-			progress(s, d)
-		}
-	}
-	games := game.Installer{Dir: filepath.Join(dir, "game"), Progress: func(p game.Progress) {
-		d := p.Detail
-		if p.Percent >= 0 {
-			d = fmt.Sprintf("%d%% %s", p.Percent, p.Detail)
-		}
-		say("Game: "+p.Step, d)
-	}}
-	if info, err := games.Current(); err == nil {
-		say("Game", "build "+info.Build.Version+" already installed")
-	} else if _, err := games.FromMirror(ctx, mirror); err != nil {
-		return err
-	}
-	store := nevr.Store{Dir: filepath.Join(dir, "nevr")}
-	c := &nevr.Client{}
-	var rel nevr.Release
-	var err error
-	if runtime == "" || runtime == "current" {
-		if cur := store.Current(); cur != "" {
-			say("Runtime", "nevr-runtime "+cur+" already installed")
-			return chmodShared(dir)
-		}
-		rel, err = c.Channel(ctx, channel)
-	} else {
-		rel, err = c.Find(ctx, runtime)
-	}
-	if err != nil {
-		return err
-	}
-	say("Runtime", "installing nevr-runtime "+rel.Tag)
-	if _, err := store.Install(ctx, rel); err != nil {
-		return err
-	}
-	if store.Current() == "" || runtime == "" || runtime == "current" {
-		if err := store.Use(rel.Tag); err != nil {
-			return err
-		}
-	}
-	return chmodShared(dir)
+	return chmodShared(st.Dir)
 }
 
 // chmodShared makes the shared tree readable by any container user.
@@ -289,7 +131,7 @@ type Server struct {
 }
 
 // Startup is the startup command to keep when a server's image or variables
-// change: its own (an admin may run e.g. "env EVR_TELEMETRY_DUMP=1
+// change: its own (an admin may run e.g. "env EVR_EXTRA_ARGS=…
 // evr-supervisor"), or the egg's when the panel reports none.
 func Startup(s panel.Server) string { return orStr(s.Container.StartupCommand, "evr-supervisor") }
 
@@ -301,7 +143,7 @@ func (s Server) State() string {
 	switch {
 	case s.Panel.Suspended:
 		return "suspended"
-	case s.Power == "offline":
+	case s.Power == "offline" && !s.reporting():
 		return "stopped"
 	case s.Power == "starting" && (s.Status == nil || s.Status.State == status.StateStopped):
 		return "starting"
@@ -318,6 +160,16 @@ func (s Server) State() string {
 	}
 	return string(s.Status.State)
 }
+
+// reporting is whether the server itself says that it runs. The panel's power
+// state can be 20 seconds old, so right after a start it still says offline.
+func (s Server) reporting() bool {
+	return s.Status != nil && s.Status.State != status.StateStopped && time.Since(s.Status.UpdatedAt) < 20*time.Second
+}
+
+// Up reports whether the server's container runs. The panel says "starting" until
+// the server is registered, so one that can't register stays there.
+func (s Server) Up() bool { return s.Power == "running" || s.Power == "starting" || s.reporting() }
 
 // Busy reports whether the server hosts a match (or is shutting down), so a
 // restart now would drop players.
@@ -391,32 +243,36 @@ func (a *App) Find(ctx context.Context, ref string) (Server, error) {
 	return Server{}, fmt.Errorf("no Echo VR server %q in the panel", ref)
 }
 
-// Env builds a server's environment from settings and secrets.
-func (a *App) Env(set instance.Settings, gameSource string) map[string]string {
+// Env builds a server's egg variables from its settings. own is the account
+// the server has already, such as one an admin entered in the panel; without
+// one it gets evr-ptero's.
+func (a *App) Env(set instance.Settings, own auth.Account) map[string]string {
+	if own.Password == "" {
+		own = a.Secrets.Account()
+	}
 	env := map[string]string{
-		config.EnvDiscordID:   a.Secrets[config.EnvDiscordID],
-		config.EnvPassword:    a.Secrets[config.EnvPassword],
-		config.EnvHTTPKey:     a.Secrets[config.EnvHTTPKey],
-		"NEVR_REGIONS":        strings.Join(set.Regions, ","),
-		"NEVR_GUILDS":         strings.Join(set.Guilds, ","),
-		"NEVR_TICK_RATE":      strconv.Itoa(orInt(set.TickRate, config.DefaultTickRate)),
-		"NEVR_EMPTY_TTL":      strconv.Itoa(set.EmptyTTL),
-		"NEVR_VERSION":        orStr(set.Runtime, "current"),
-		"NEVR_PUBLISHER_LOCK": orStr(set.PublisherLock, "echovrce"),
-		"GAME_SOURCE":         orStr(gameSource, "mount"),
-		"EVR_LOG":             "default",
+		"EVR_REGIONS":       strings.Join(set.Regions, ","),
+		"EVR_GUILDS":        strings.Join(set.Guilds, ","),
+		"EVR_TICK_RATE":     strconv.Itoa(orInt(set.TickRate, instance.DefaultTickRate)),
+		"EVR_VERSION":       orStr(set.Runtime, "current"),
+		"EVR_ALLOCATE_ONLY": "0",
+		"EVR_DISCORD_ID":    own.DiscordID,
+		"EVR_PASSWORD":      own.Password,
+		"EVR_LOG":           "default",
+	}
+	if set.AllocateOnly {
+		env["EVR_ALLOCATE_ONLY"] = "1"
 	}
 	if set.LogAll {
 		env["EVR_LOG"] = "all"
 	}
-	for k, v := range a.Cfg.Runtime.SelfUpdateEnv() {
-		env[k] = v
-	}
 	return env
 }
 
-// SettingsFromEnv reads a server's settings back from its environment.
+// SettingsFromEnv reads a server's settings back from its egg variables. The
+// variables of 2.x's nEVR egg are read too; its version isn't Echo-RS's.
 func SettingsFromEnv(env map[string]string) instance.Settings {
+	get := func(name string) string { return orStr(env["EVR_"+name], env["NEVR_"+name]) }
 	split := func(s string) []string {
 		var out []string
 		for _, p := range strings.Split(s, ",") {
@@ -426,10 +282,9 @@ func SettingsFromEnv(env map[string]string) instance.Settings {
 		}
 		return out
 	}
-	tick, _ := strconv.Atoi(env["NEVR_TICK_RATE"])
-	ttl, _ := strconv.Atoi(env["NEVR_EMPTY_TTL"])
-	return instance.Settings{Regions: split(env["NEVR_REGIONS"]), Guilds: split(env["NEVR_GUILDS"]), TickRate: tick, EmptyTTL: ttl,
-		Runtime: env["NEVR_VERSION"], PublisherLock: env["NEVR_PUBLISHER_LOCK"], LogAll: env["EVR_LOG"] == "all"}
+	tick, _ := strconv.Atoi(get("TICK_RATE"))
+	return instance.Settings{Regions: split(get("REGIONS")), Guilds: split(get("GUILDS")), TickRate: min(tick, instance.MaxTickRate),
+		Runtime: env["EVR_VERSION"], AllocateOnly: env["EVR_ALLOCATE_ONLY"] == "1", LogAll: env["EVR_LOG"] == "all"}
 }
 
 func orInt(v, d int) int {
@@ -446,17 +301,13 @@ func orStr(v, d string) string {
 	return v
 }
 
-// serverSpec describes a new Echo VR server on the nevr-runtime egg.
+// serverSpec describes a new Echo VR server on the Echo VR egg.
 func (a *App) serverSpec(name string, owner, allocation int, set instance.Settings) panel.ServerSpec {
-	disk := a.Cfg.Resources.DiskMB
-	if a.Cfg.GameSource == "download" && disk < 8192 {
-		disk = 8192
-	}
 	return panel.ServerSpec{
-		Name: name, Description: "Echo VR dedicated server (nevr-runtime), managed by evr-ptero",
+		Name: name, Description: "Echo VR dedicated server (Echo-RS), managed by evr-ptero",
 		User: owner, Egg: a.Cfg.Panel.EggID, Image: a.Cfg.Image, Startup: "evr-supervisor",
-		Env: a.Env(set, a.Cfg.GameSource), Allocation: allocation,
-		MemoryMB: a.Cfg.Resources.MemoryMB, DiskMB: disk, CPU: a.Cfg.Resources.CPU,
+		Env: a.Env(set, auth.Account{}), Allocation: allocation,
+		MemoryMB: a.Cfg.Resources.MemoryMB, DiskMB: a.Cfg.Resources.DiskMB, CPU: a.Cfg.Resources.CPU,
 		StartAfterInstall: false,
 	}
 }
@@ -465,14 +316,6 @@ func (a *App) serverSpec(name string, owner, allocation int, set instance.Settin
 func (a *App) CreateServers(ctx context.Context, n int, set instance.Settings, say func(string)) ([]panel.Server, error) {
 	if a.Cfg.Panel.EggID == 0 || a.Cfg.Panel.NodeID == 0 {
 		return nil, ErrNotSetUp
-	}
-	if a.Secrets[config.EnvDiscordID] == "" && a.DeviceLinked() {
-		if _, err := a.Login(ctx); err != nil {
-			return nil, err
-		}
-	}
-	if m := a.Secrets.Missing(); len(m) > 0 {
-		return nil, fmt.Errorf("%w (%v missing)", ErrNoAccount, m)
 	}
 	set = a.Cfg.Defaults.Merge(set)
 	if err := set.Validate(); err != nil {
@@ -509,7 +352,7 @@ func (a *App) CreateServers(ctx context.Context, n int, set instance.Settings, s
 		created = append(created, s)
 	}
 	// Wait for the install step, then start. One failing does not leave the
-	// others without their shared files, device link or start.
+	// others without their mount or start.
 	var errs []error
 	for _, s := range created {
 		if err := a.startWhenInstalled(ctx, s, say); err != nil {
@@ -525,34 +368,32 @@ func (a *App) CreateServers(ctx context.Context, n int, set instance.Settings, s
 	return created, errors.Join(errs...)
 }
 
-func (a *App) attachMounts(ctx context.Context, s panel.Server) error {
-	return a.attachMountIDs(ctx, s, a.Cfg.Panel.MountIDs)
-}
-
-func (a *App) attachMountIDs(ctx context.Context, s panel.Server, ids []int) error {
+// attachMount gives a server the node's Echo-RS versions. Without the mount
+// it runs the version in its image.
+func (a *App) attachMount(ctx context.Context, s panel.Server) error {
 	if len(a.Cfg.Panel.MountIDs) == 0 {
-		return fmt.Errorf("%w: no shared-file mounts", ErrNotSetUp)
+		return nil
 	}
 	if l := a.Local(); l != nil && l.Kind == panel.Pterodactyl1 {
-		return l.AttachMount(ctx, s.ID, ids)
+		return l.AttachMount(ctx, s.ID, a.Cfg.Panel.MountIDs)
 	}
-	return a.Panel().AttachServerMounts(ctx, s.ID, ids)
+	return a.Panel().AttachServerMounts(ctx, s.ID, a.Cfg.Panel.MountIDs)
 }
 
-// attachMountsWhenInstalled attaches the shared files, retrying while the
-// server's install step runs: Pterodactyl 2 only attaches mounts to
-// installed servers (harmless on the other panels).
-func (a *App) attachMountsWhenInstalled(ctx context.Context, s panel.Server) error {
+// attachMountWhenInstalled attaches the mount, retrying while the server's
+// install step runs: Pterodactyl 2 only attaches mounts to installed servers
+// (harmless on the other panels).
+func (a *App) attachMountWhenInstalled(ctx context.Context, s panel.Server) error {
 	deadline := time.Now().Add(30 * time.Minute)
 	for {
-		err := a.attachMounts(ctx, s)
+		err := a.attachMount(ctx, s)
 		if err == nil {
 			return nil
 		}
 		// Pterodactyl 2 answers 403 ("installation state") while installing.
 		var ae *panel.APIError
 		if !errors.As(err, &ae) || (ae.Status != 409 && ae.Status != 400 && ae.Status != 422 && ae.Status != 403) || time.Now().After(deadline) {
-			return fmt.Errorf("%s: attaching the shared files: %w", s.Name, err)
+			return fmt.Errorf("%s: attaching the Echo-RS mount: %w", s.Name, err)
 		}
 		select {
 		case <-ctx.Done():
@@ -566,21 +407,8 @@ func (a *App) attachMountsWhenInstalled(ctx context.Context, s panel.Server) err
 var retryWait = 5 * time.Second
 
 func (a *App) startWhenInstalled(ctx context.Context, s panel.Server, say func(string)) error {
-	if a.Cfg.GameSource == "mount" {
-		if err := a.attachMountsWhenInstalled(ctx, s); err != nil {
-			return err
-		}
-		if say != nil {
-			say(s.Name + ": shared game files attached")
-		}
-	}
-	if a.DeviceLinked() {
-		if err := a.installDeviceLink(s); err != nil {
-			return err
-		}
-		if say != nil {
-			say(s.Name + ": device link installed")
-		}
+	if err := a.attachMountWhenInstalled(ctx, s); err != nil {
+		return err
 	}
 	if a.Secrets[pcfg.SecretClientKey] == "" {
 		if say != nil {
@@ -679,18 +507,16 @@ func (a *App) portFree(ip string, port int) bool {
 // UpdateServer applies settings (merged over the server's current ones) and,
 // if it is running, restarts it.
 func (a *App) UpdateServer(ctx context.Context, s Server, change func(*instance.Settings), restart bool) error {
-	env := s.Panel.Env()
-	set := SettingsFromEnv(env)
+	set := SettingsFromEnv(s.Panel.Env())
 	change(&set)
 	if err := set.Validate(); err != nil {
 		return err
 	}
-	newEnv := a.Env(set, orStr(env["GAME_SOURCE"], a.Cfg.GameSource))
 	p := a.Panel()
-	if err := p.UpdateStartup(ctx, s.Panel, a.Cfg.Panel.EggID, orStr(s.Panel.Container.Image, a.Cfg.Image), Startup(s.Panel), newEnv, true); err != nil {
+	if err := p.UpdateStartup(ctx, s.Panel, a.Cfg.Panel.EggID, orStr(s.Panel.Container.Image, a.Cfg.Image), Startup(s.Panel), a.Env(set, accountFromEnv(s.Panel.Env())), true); err != nil {
 		return err
 	}
-	if restart && a.Secrets[pcfg.SecretClientKey] != "" && s.Power == "running" {
+	if restart && a.Secrets[pcfg.SecretClientKey] != "" && s.Up() {
 		return p.Power(ctx, s.Panel.Identifier, "restart")
 	}
 	return nil
@@ -706,35 +532,28 @@ func (a *App) Power(ctx context.Context, s Server, signal string) error {
 	return a.Panel().Power(ctx, s.Panel.Identifier, signal)
 }
 
-// prepare gives a server that never ran what creating it should have: the
-// shared files and the device link. Creation can stop half-way (the panel
-// losing Wings for a moment); starting the server then finishes the job.
+// prepare gives a server that never ran the mount creating it should have
+// attached. Creation can stop half-way (the panel losing Wings for a moment);
+// starting the server then finishes the job.
 func (a *App) prepare(ctx context.Context, s panel.Server) error {
-	vol := filepath.Join(a.Cfg.Panel.WingsData, s.UUID)
-	if _, err := os.Stat(filepath.Join(vol, status.FileName)); err == nil {
+	l := a.Local()
+	if l == nil || len(a.Cfg.Panel.MountIDs) == 0 {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(a.Cfg.Panel.WingsData, s.UUID, status.FileName)); err == nil {
 		return nil // it ran before
-	} else if _, err := os.Stat(vol); err != nil {
-		return nil // Wings runs elsewhere: nothing to check here
 	}
-	if l := a.Local(); l != nil && a.Cfg.GameSource == "mount" {
-		have, err := l.ServerMountIDs(ctx, s.ID)
-		if err != nil {
-			return fmt.Errorf("%s: checking its mounts: %w", s.Name, err)
-		}
-		var missing []int
-		for _, id := range a.Cfg.Panel.MountIDs {
-			if !slices.Contains(have, id) {
-				missing = append(missing, id)
-			}
-		}
-		if len(missing) > 0 {
-			if err := a.attachMountIDs(ctx, s, missing); err != nil {
-				return fmt.Errorf("%s: attaching the shared files: %w", s.Name, err)
-			}
-		}
+	have, err := l.ServerMountIDs(ctx, s.ID)
+	if err != nil {
+		return fmt.Errorf("%s: checking its mounts: %w", s.Name, err)
 	}
-	if _, err := os.Stat(filepath.Join(vol, "root", "_local", ".credentials.json")); err != nil {
-		return a.installDeviceLink(s)
+	for _, id := range a.Cfg.Panel.MountIDs {
+		if !slices.Contains(have, id) {
+			if err := a.attachMount(ctx, s); err != nil {
+				return fmt.Errorf("%s: attaching the Echo-RS mount: %w", s.Name, err)
+			}
+			break
+		}
 	}
 	return nil
 }
@@ -751,10 +570,3 @@ func (a *App) Console(ctx context.Context, s Server, line func(string)) error {
 
 // EggSpec returns the egg for the configured image.
 func (a *App) EggSpec() egg.Spec { return egg.Spec{Image: a.Cfg.Image, Version: Version} }
-
-// rootCredentials is the sign-in cache nevr-runtime 6.x reads in a server
-// volume: the nEVR root (%LOCALAPPDATA%\nevr\echovr) of the image's user
-// "container" in the volume's Wine prefix.
-func rootCredentials(vol string) string {
-	return filepath.Join(vol, ".wine", "drive_c", "users", "container", "AppData", "Local", "nevr", "echovr", ".credentials.json")
-}

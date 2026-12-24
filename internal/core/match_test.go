@@ -9,9 +9,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v2/pkg/status"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/auth"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/instance"
+	"github.com/marshmallow-mia/Echo-VR-Server-on-Docker/v3/pkg/status"
 	"github.com/marshmallow-mia/pterodactyl_Echo_Server/internal/pcfg"
 )
 
@@ -62,75 +63,29 @@ func setState(t *testing.T, wings, uuid string, st status.State) {
 	}
 }
 
-func shortMatchWait(t *testing.T, wait time.Duration) {
-	oldWait, oldPoll := MatchWait, matchPoll
-	MatchWait, matchPoll = wait, 10*time.Millisecond
-	t.Cleanup(func() { MatchWait, matchPoll = oldWait, oldPoll })
-}
-
-func TestApplyAccountRestartsAfterTheMatch(t *testing.T) {
-	shortMatchWait(t, 5*time.Second)
-	wings := t.TempDir()
-	a, power := fakeFleet(t, wings)
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		if got := power(); len(got) != 1 || got[0] != "abc" {
-			t.Errorf("before the match ended: power %v, want only the idle server", got)
-		}
-		setState(t, wings, "s-2", status.StateRegistered)
-	}()
+// The account goes to every server: running ones without a match restart.
+func TestApplyAccount(t *testing.T) {
+	a, power := fakeFleet(t, t.TempDir())
+	a.Secrets.SetAccount(auth.Account{DiscordID: "100000000000000001", Password: "pw"})
 	var said []string
-	if err := a.ApplyAccount(context.Background(), func(s string) { said = append(said, s) }); err != nil {
+	if err := a.applyAccount(context.Background(), func(s string) { said = append(said, s) }); err != nil {
 		t.Fatal(err)
 	}
-	if got := power(); len(got) != 2 || got[0] != "abc" || got[1] != "def" {
-		t.Errorf("power %v", got)
+	if p := power(); len(p) != 1 || p[0] != "abc" {
+		t.Errorf("restarted %v, said %v", p, said)
 	}
-	want := []string{"Echo VR 1: updated, restarting", "Echo VR 2: updated; in a match, restarts when it ends", "Echo VR 2: match over, restarting"}
-	if strings.Join(said, "|") != strings.Join(want, "|") {
-		t.Errorf("said %q", said)
-	}
-}
-
-func TestApplyAccountGivesUpOnALongMatch(t *testing.T) {
-	shortMatchWait(t, 100*time.Millisecond)
-	a, power := fakeFleet(t, t.TempDir())
-	err := a.ApplyAccount(context.Background(), func(string) {})
-	if err == nil || !strings.Contains(err.Error(), "Echo VR 2 not restarted") || strings.Contains(err.Error(), "Echo VR 1") {
-		t.Fatalf("err %v", err)
-	}
-	if got := power(); len(got) != 1 || got[0] != "abc" {
-		t.Errorf("power %v: the server in a match was restarted", got)
+	if strings.Contains(strings.Join(said, " "), "pw") {
+		t.Errorf("said %v", said)
 	}
 }
 
-func TestApplyAccountStopsWaitingOnCancel(t *testing.T) {
-	shortMatchWait(t, time.Minute)
-	a, power := fakeFleet(t, t.TempDir())
-	// Cancel once the idle server was restarted, i.e. while waiting for the
-	// match (a fixed timeout could end during the first listing, which then
-	// sees no running server and has nothing to wait for).
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		for len(power()) == 0 && ctx.Err() == nil {
-			time.Sleep(5 * time.Millisecond)
-		}
-		time.Sleep(50 * time.Millisecond)
-		cancel()
-	}()
-	done := make(chan error, 1)
-	go func() { done <- a.ApplyAccount(ctx, func(string) {}) }()
-	var err error
-	select {
-	case err = <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("still waiting after the context ended")
+// A server keeps the account an admin gave it in the panel.
+func TestEnvAccount(t *testing.T) {
+	a := &App{Cfg: pcfg.New(), Secrets: pcfg.Secrets{"NEVR_DISCORD_ID": "1", "NEVR_PASSWORD": "stored"}}
+	if e := a.Env(instance.Settings{}, auth.Account{}); e["EVR_DISCORD_ID"] != "1" || e["EVR_PASSWORD"] != "stored" {
+		t.Errorf("env %v", e)
 	}
-	if err == nil || !strings.Contains(err.Error(), "Echo VR 2 not restarted") {
-		t.Fatalf("err %v", err)
-	}
-	if got := power(); len(got) != 1 {
-		t.Errorf("power %v", got)
+	if e := a.Env(instance.Settings{}, accountFromEnv(map[string]string{"NEVR_DISCORD_ID": "2", "NEVR_PASSWORD": "own"})); e["EVR_DISCORD_ID"] != "2" || e["EVR_PASSWORD"] != "own" {
+		t.Errorf("env %v", e)
 	}
 }
