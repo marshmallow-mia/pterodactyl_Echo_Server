@@ -1,6 +1,6 @@
 # Echo VR Server on Pterodactyl and Pelican
 
-Run Echo VR dedicated servers with [Echo-RS](https://github.com/echo-vrce/Echo-RS) on
+Run Echo VR dedicated servers with [Echo-RS](https://github.com/echovrce/Echo-RS) on
 [Pterodactyl](https://pterodactyl.io) or [Pelican](https://pelican.dev). `evr-ptero` sets everything up: it can install
 the panel and Wings for you, or prepare a panel you already run, or just give you the egg. After that it manages the
 servers from a dashboard in the terminal or with plain commands. You can also manage the servers in the panel.
@@ -301,4 +301,4 @@ repo's `pkg/`.
 ## License
 
 GNU General Public License v3.0. Echo VR is property of Meta / Ready At Dawn and is not included. Echo-RS is MIT-licensed by
-[echo-vrce](https://github.com/echo-vrce/Echo-RS).
+[echovrce](https://github.com/echovrce/Echo-RS).
