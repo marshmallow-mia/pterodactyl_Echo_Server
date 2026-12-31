@@ -58,7 +58,7 @@ echo "Echo-RS is in the server image. Nothing to install."
 
 const startup = "evr-supervisor"
 
-const description = "Echo VR dedicated server with Echo-RS (github.com/echo-vrce/Echo-RS). No game files are needed. " +
+const description = "Echo VR dedicated server with Echo-RS (github.com/echovrce/Echo-RS). No game files are needed. " +
 	"Its console shows a link at the first start: approve it with your EchoVRCE host account. " +
 	"The game port must be forwarded 1:1 (same external and internal UDP port). Managed with evr-ptero " +
 	"(github.com/marshmallow-mia/pterodactyl_Echo_Server)."
